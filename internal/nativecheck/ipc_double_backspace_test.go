@@ -3,6 +3,8 @@
 package nativecheck
 
 import (
+	"os"
+	"path/filepath"
 	"strconv"
 	"testing"
 	"time"
@@ -195,7 +197,8 @@ func TestDoubleBackspaceSetting(t *testing.T) {
 		if got, on := h.keys(r.Session, "o", "n", "f", proto.KeyBackspace, proto.KeyBackspace).Text(), c.want != "0"; (got == "") != on {
 			t.Errorf("%s：連按後組字 %q", c.raw, got)
 		}
-		if got, reported := exchange(t, h.c, ipc.Envelope{Op: ipc.OpHealth}).Info["double_backspace_ms"]; reported && got != c.want {
+		info := exchange(t, h.c, ipc.Envelope{Op: ipc.OpHealth}).Info
+		if got, reported := info["double_backspace_ms"]; reported != (filepath.Base(os.Getenv("ZC_NATIVE_BIN")) == "native-zigen") || reported && got != c.want { // 只有靈犀字根回報
 			t.Errorf("%s：health %q，應為 %q", c.raw, got, c.want)
 		}
 		h.keys(r.Session, "Escape") // 還在組字時服務會等它打完才結束

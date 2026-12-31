@@ -276,6 +276,8 @@ int run_driver(int argc, char **argv) {
     if (flags&(1<<21)) opts.guess_ahead=true;
     const char *erase_ms=getenv("ZC_TEST_DOUBLE_BACKSPACE_MS");
     if (erase_ms) opts.double_backspace_ms=(unsigned)atoi(erase_ms);
+    const char *guess_commit=getenv("ZC_TEST_GUESS_AUTO_COMMIT");
+    opts.guess_auto_commit=guess_commit && *guess_commit=='1';
     if (flags&(1<<22)) opts.abbreviation=true;
     if (flags&(1<<23)) opts.hide_equals=true;
     if (flags&(1<<24)) opts.cjk_digit_space=true;

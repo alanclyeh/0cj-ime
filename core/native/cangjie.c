@@ -2,6 +2,7 @@
 #include "scalar.h"
 #include "zhconv.h"
 
+#include <stdio.h>
 #include <stdlib.h>
 
 // 倉頡一次打一個字。碼有對應的字時馬上列出，空白送第一個。詞庫的 prw 是相對字頻，用來排序。
@@ -272,11 +273,15 @@ void zc_cangjie_left(zc_session *s, const char *text) {
     s->ahead_known=true;
 }
 
-// z 與 yyy 開頭是符號碼，其中的蘇州碼子在 Unicode 也算漢字。
+// 倉頡 z 與 yyy 開頭是符號碼，其中的蘇州碼子在 Unicode 也算漢字。碼表看碼裡有沒有符號鍵。
+static bool symbol_code(const zc_table *t, const char *code) {
+    return t ? strpbrk(code,t->symbols)!=NULL : *code=='z' || !strncmp(code,"yyy",3);
+}
+
 static bool is_character(const guess *g) {
     const char *p=g->entry.surface;
     uint32_t c;
-    return *g->code.text!='z' && strncmp(g->code.text,"yyy",3) &&
+    return !symbol_code(NULL,g->code.text) &&
         zc_next_scalar(&p,p+g->entry.bytes,&c) && zc_is_han(c);
 }
 
@@ -380,11 +385,15 @@ static bool exact(const zc_session *s) {
     return s->options && !s->menu[0].note && !forgotten(s) && !(s->ahead.count && !s->ahead.at);
 }
 
+static bool commits_guess(const zc_session *s) { return s->opt.guess_auto_commit && !symbol_code(s->opt.table,s->py); }
+
+static size_t longest_code(const zc_session *s) { return s->opt.table ? s->opt.table->longest : 5; }
+
 static bool offer_words(zc_session *s) {
     return offer_code(s,s->py,s->py_n) && (s->options || offer_nth(s));
 }
 
-// 只打一碼時還看不出要打什麼，不猜。沒有字的碼等按空白才猜。
+// 只打一碼時還看不出要打什麼，不猜。沒有字的碼等按空白才猜，opt.guess_auto_commit 開啟時打滿就猜。
 static bool list_words(zc_session *s, bool guessing) {
     zc_close_menu(s);
     s->root_choosing=s->root_quick=false;
@@ -398,6 +407,7 @@ static bool list_words(zc_session *s, bool guessing) {
     // 行列的 w1、大易的 =, 列出來就能選。
     if (t && s->options && s->py_n>1 && strpbrk(s->py,t->symbols)) s->root_choosing=true;
     bool found=s->options!=0;
+    if (!found && s->py_n==longest_code(s) && commits_guess(s)) guessing=true;
     if (!guessing && guesses_ahead(s) && !offer_ahead(s)) return false;
     s->ahead.unselected=!found && s->ahead.count;
     // 碼表的使用者記的是第幾個字，有字時後面不接猜測的。
@@ -426,7 +436,7 @@ bool zc_cangjie_pick(zc_session *s, size_t id) {
     else memcpy(code.text,s->py,s->py_n);
     if (forgotten(s)) s->root_recalled=code;
     s->py_n=0;
-    s->root_choosing=s->root_quick=false;
+    s->root_choosing=s->root_quick=s->root_after_guess=false;
     bool ok=true;
     if (s->opt.table) ok=put(s,o.word,strlen(o.word));
     else {
@@ -564,7 +574,7 @@ static zc_root_result erase(zc_session *s, bool all) {
     if (!all && erased_within(s,s->opt.double_backspace_ms)) {
         s->spare_erases=s->py_n-1;
         all=true;
-    }
+    } else if (!all && s->py_n==1 && s->root_after_guess) s->spare_erases=1;
     s->py_n=all ? 0 : s->py_n-1;
     s->py[s->py_n]=0;
     s->erased_at=s->opt.double_backspace_ms ? s->now_ms : 0;
@@ -605,6 +615,18 @@ static zc_root_result choosing_key(zc_session *s, const char **key, zc_snapshot 
     return zc_table_root(t,*k) ? ZC_ROOT_NEXT : ZC_ROOT_PASS;
 }
 
+// 送出反白的猜測，同一鍵開始下一個字。外殼只在開始組字時帶前文，這裡接上剛送出的字。
+static zc_root_result commit_guess(zc_session *s) {
+    if (s->ahead_known) {
+        char left[sizeof(s->ahead_left)+16];
+        snprintf(left,sizeof(left),"%s%s",s->ahead_left,s->menu[s->highlight].word);
+        zc_cangjie_left(s,left);
+    }
+    if (!zc_cangjie_pick(s,s->highlight)) return ZC_ROOT_ERROR;
+    s->root_after_guess=true;
+    return ZC_ROOT_NEXT;
+}
+
 zc_root_result zc_cangjie_key(zc_session *s, const char **key, zc_snapshot *out) {
     const char *k=*key;
     if (s->options && !s->passive_menu) return ZC_ROOT_PASS;
@@ -635,12 +657,17 @@ zc_root_result zc_cangjie_key(zc_session *s, const char **key, zc_snapshot *out)
             return refuse(s,out);
         }
     }
-    const size_t longest=t ? t->longest : 5;
+    const size_t longest=longest_code(s);
     bool root=!k[1] && is_root(s,*k);
     bool pick=t && !k[1] && *k!=' ' && s->py_n && s->options && strchr(s->keys,*k) && (*s->keys!=' ' || !exact(s));
     if (can_forget(s) && ((*k==ZC_ROOT_ANY && !pick) || !strcmp(k,"KP*"))) {
         if (s->py_n>=longest || forgotten(s)) return refuse(s,out);
         return result(zc_root_append(s,ZC_ROOT_ANY) && list_words(s,false));
+    }
+    // 有 note 又沒有先猜的字，列出的就只有錯碼的猜測。
+    if (root && s->py_n && s->options && s->menu[0].note && !s->ahead.count && commits_guess(s)) {
+        if (pick) return ZC_ROOT_MENU;
+        return t && !zc_table_root(t,*k) ? refuse(s,out) : commit_guess(s);
     }
     // 沒有這個碼時按過空白，接著打的是下一個字，不接在錯的碼後面。不看畫面打字時只會少一個字。
     if (root && !pick && failed) {
@@ -649,6 +676,7 @@ zc_root_result zc_cangjie_key(zc_session *s, const char **key, zc_snapshot *out)
             return refuse(s,out);
         }
         s->py_n=0;
+        s->root_after_guess=false;
     }
     if (root && forgotten(s)) {
         // 候選已經列出，又是字根又是選字鍵的，還有符合的字才當字根。行列的數字只有符號用，一律選字。

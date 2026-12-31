@@ -53,6 +53,7 @@ typedef struct {
     bool right_accepts_rewrite; // 句尾 → 也接受已顯示的改字建議，預設關閉
     bool error_hint, english_autocomplete, caps_lock_english, no_learning;
     bool guess_ahead; // 倉頡打到一半先猜字，預設關閉
+    bool guess_auto_commit; // 逐字送出的輸入法，列出錯碼的猜測後打下一個字根就送出反白的字，預設關閉
     unsigned double_backspace_ms; // 逐字送出的輸入法，兩次 Backspace 在這個時間內就清掉整個碼，0 是關閉
     bool shift_symbol_halfwidth, all_symbols_halfwidth, ctrl_punct;
     bool disable_emoji, hide_equals; // 預設等號開啟 Emoji，第一項可選回等號

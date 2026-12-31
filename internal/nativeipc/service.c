@@ -164,6 +164,7 @@ static bool input_info(const zc_options *o, zc_ipc_info *out) {
         zc_ipc_info_set(out,"zhuyin_error_hint",boolean(o->error_hint)) &&
 #ifdef ZC_PRODUCT_ZIGEN
         zc_ipc_info_set(out,"guess_ahead",boolean(o->guess_ahead)) &&
+        zc_ipc_info_set(out,"guess_auto_commit",boolean(o->guess_auto_commit)) &&
         zc_ipc_info_set(out,"double_backspace_ms",erase_ms) &&
 #endif
         zc_ipc_info_set(out,"personal_learning",boolean(!o->no_learning)) &&

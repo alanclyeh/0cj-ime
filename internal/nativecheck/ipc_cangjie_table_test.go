@@ -329,3 +329,28 @@ func TestCangjieRealTypedContext(t *testing.T) {
 		s.press(",") // 換句
 	}
 }
+
+// issue 5 的例子：「聽」SGJWP 漏打 P，按過空白再補打，算下一個字的第一碼。
+func TestCangjieRealGuessCommit(t *testing.T) {
+	data, codes := cangjieData(t)
+	if !codes["sgjwp"]["聽"] || len(codes["sgjw"]) > 0 {
+		t.Fatalf("sgjwp %v、sgjw %v", codes["sgjwp"], codes["sgjw"])
+	}
+	guessCommit(t, true)
+	eraseWithin(t, 200)
+	for _, flags := range []int{0, ipcGuessAhead} {
+		s := realCangjie(t, data, flags)
+		s.typeKeys("sgjw ")
+		if got := s.wantNext("p", "心"); got != "聽" {
+			t.Errorf("送出 %q", got)
+		}
+		s.wantErase("", true)
+		s.wantErase("", true)
+		s.wantErase("", false)
+		// 打滿五碼，最後一碼打錯。
+		s.typeKeys("sgjwo")
+		if got := s.wantNext("p", "心"); got != "聽" {
+			t.Errorf("打滿時送出 %q", got)
+		}
+	}
+}

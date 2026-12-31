@@ -4,7 +4,7 @@ import Carbon
 // 真機探針：在登入的桌面裡開兩個文字框，切換輸入模式，把按鍵事件交給系統的 NSTextInputContext（走 IMKit 到輸入法）。
 // 不需要輔助使用權限。要先裝好靈犀注音與靈犀字根的完整套件（候選順序照出貨字典），三種輸入法都加入。只在測試帳號執行。
 // 用法：desktop <報告.txt> [unavailable | 模式…]。給了模式（Bopomofo、Cangjie、Quick、Array、Dayi）就只各打一個字，移除其中一套後用。
-// 模式 Wildcard 測倉頡的 * 查字，Ahead 測打到一半先猜字，DoubleBackspace 測連按兩次 Backspace（都會在測完還原設定），Settings 測設定程式打得開、改了會生效，都只需要靈犀倉頡。結束時換回原來的輸入法。
+// 模式 Wildcard 測倉頡的 * 查字，Ahead 測打到一半先猜字，DoubleBackspace 測連按兩次 Backspace，GuessCommit 測自動送出猜測的字（都會在測完還原設定），Settings 測設定程式打得開、改了會生效，都只需要靈犀倉頡。結束時換回原來的輸入法。
 let codes: [String: (CGKeyCode, CGEventFlags)] = [
     "Space": (49, []), "Enter": (36, []), "Escape": (53, []), "Backspace": (51, []), "KP2": (84, .maskNumericPad),
     "a": (0, []), "d": (2, []), "f": (3, []), "h": (4, []), "i": (34, []), "j": (38, []), "p": (35, []), "q": (12, []),
@@ -90,13 +90,13 @@ func setting(_ name: String) -> String {
     return on ? "on" : "off"
 }
 func set(_ name: String, _ value: String) { _ = update("set", name, value, "-apply") }
-var restore: (name: String, value: String)? // 測試改過、還沒還原的設定
+var restore: [(name: String, value: String)] = [] // 測試改過、還沒還原的設定
 func putBack() {
-    guard let (name, value) = restore else { return }
-    restore = nil // 還原失敗會呼叫 finish，不能再繞回來
-    set(name, value)
-    if setting(name) != value { finish("FAIL 設定沒有還原") }
-    report += "PASS 設定還原\n"
+    while let (name, value) = restore.popLast() { // 先拿掉再還原：還原失敗會呼叫 finish，不能再繞回同一項
+        set(name, value)
+        if setting(name) != value { finish("FAIL 設定 \(name) 沒有還原") }
+        report += "PASS 設定還原\n"
+    }
 }
 func settings() {
     let id = "com.biggo.zigen.settings"
@@ -118,7 +118,7 @@ func settings() {
     let engine = (state?["runtime"] as? [String: Any])?["version"] as? String, installed = state?["installed"] as? String
     if engine == nil || engine != installed { finish("FAIL 引擎版本 \(engine ?? "-")，安裝版本 \(installed ?? "-")") }
     report += "PASS 引擎版本與安裝版本相同\n"
-    restore = ("output-simplified", setting("output-simplified"))
+    restore = [("output-simplified", setting("output-simplified"))]
     mode("Cangjie")
     for on in [true, false] {
         set("output-simplified", on ? "on" : "off")
@@ -129,7 +129,7 @@ func settings() {
 }
 func ahead() {
     mode("Cangjie")
-    restore = ("guess-ahead", setting("guess-ahead"))
+    restore = [("guess-ahead", setting("guess-ahead"))]
     // dep（木水心）在出貨字典沒有對應的字，de 有「权」。
     // 打出「牛肉」，後面接著打的碼有前文。
     func beef() { box.clear(); other.focus(); box.focus(); box.press("h", "q", "Space", "o", "b", "o", "Space") }
@@ -176,7 +176,7 @@ func context(_ field: Box) {
 }
 func doubleBackspace() {
     mode("Cangjie")
-    restore = ("double-backspace", setting("double-backspace"))
+    restore = [("double-backspace", setting("double-backspace"))]
     let five = ["y", "r", "h", "h", "i"]
     /// 前面先有一個已經送出的「牛」，再打五碼。先按 Esc：上一項沒打完的碼在換輸入框時會送出字母。
     func start(_ field: Box) { field.focus(); field.press("Escape"); field.clear(); other.focus(); field.focus(); field.press("h", "q", "Space"); field.press(five) }
@@ -194,6 +194,23 @@ func doubleBackspace() {
     }
     set("double-backspace", "off"); pump(1)
     start(box); box.press("Backspace", "Backspace"); box.expect("關閉時一次刪一碼", "牛卜口竹", marked: "卜口竹"); box.press("Escape"); box.clear()
+    putBack()
+}
+func guessCommit() {
+    mode("Cangjie")
+    restore = [("guess-auto-commit", setting("guess-auto-commit")), ("double-backspace", setting("double-backspace"))]
+    // 「聽」是 sgjwp。
+    func start(_ field: Box, _ keys: String...) { field.focus(); field.press("Escape"); field.clear(); other.focus(); field.focus(); field.press(keys) }
+    set("guess-auto-commit", "on"); set("double-backspace", "200"); pump(1)
+    for field in [box, blind] {
+        let name = field === blind ? "讀不到前文" : "讀得到前文"
+        start(field, "s", "g", "j", "w", "Space", "p"); field.expect("\(name)：按過空白再打字根", "聽心", marked: "心")
+        field.press("Backspace", "Backspace"); field.expect("\(name)：連按兩下不刪剛送出的字", "聽")
+        pump(0.5); field.press("Backspace"); field.expect("\(name)：停一下再按才刪", "")
+        start(field, "s", "g", "j", "w", "o", "h", "q", "i", "Space"); field.expect("\(name)：打滿後接著打下一個字", "聽我")
+    }
+    set("guess-auto-commit", "off"); pump(1)
+    start(box, "s", "g", "j", "w", "Space", "p", "Space"); box.expect("關閉時接在後面", "聽"); box.clear()
     putBack()
 }
 func wildcard() {
@@ -302,6 +319,7 @@ if !options.isEmpty {
         if name == "Wildcard" { wildcard(); continue }
         if name == "Ahead" { ahead(); continue }
         if name == "DoubleBackspace" { doubleBackspace(); continue }
+        if name == "GuessCommit" { guessCommit(); continue }
         if name == "Settings" { settings(); continue }
         mode(name)
         switch name {

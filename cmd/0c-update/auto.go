@@ -984,6 +984,7 @@ func statusMap(base, installed string, dial autoupdate.Dialer) map[string]any {
 			}
 			values["dayi_address"] = st.DayiAddress
 			values["guess_ahead"] = st.GuessAhead
+			values["guess_auto_commit"] = st.GuessAutoCommit
 			values["double_backspace_ms"] = st.DoubleBackspaceMS
 		}
 		out["settings"] = values

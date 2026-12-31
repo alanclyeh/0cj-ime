@@ -3700,7 +3700,9 @@ static bool key(zc_session *s, const char *k, zc_snapshot *out) {
         if (zc_by_char(s->opt.kind) && s->suggestion && !strcmp(k,"Tab")) return accept(s);
         zc_root_result r=zc_root_key(s,&k,out);
         if (r==ZC_ROOT_NEXT) {
+            bool private_input=s->privacy, blocked=s->local_blocked;
             if (!commit(s,false)) return false;
+            if (s->root_after_guess) { s->privacy=private_input; s->local_blocked=blocked; } // 還是同一次按鍵
             zc_join_document(s);
             r=zc_root_key(s,&k,out);
         }
@@ -4328,6 +4330,7 @@ bool zc_handle(zc_session *s, zc_request r, zc_snapshot *out) {
         if (!s->nine) s->nine=zc_nine_new(s->d->lex,s->d->lm);
         if (!s->nine) return false;
     }
+    if (!s->py_n) s->root_after_guess=false;
     if (r.action!=ZC_VIEW && r.action!=ZC_CONTEXT && r.action!=ZC_DISPLAY) {
         s->now_ms=r.at_ms;
         if (!r.at_ms || !(r.action==ZC_BACKSPACE || (r.action==ZC_KEY && !strcmp(r.key,"Backspace"))))

@@ -4328,6 +4328,11 @@ bool zc_handle(zc_session *s, zc_request r, zc_snapshot *out) {
         if (!s->nine) s->nine=zc_nine_new(s->d->lex,s->d->lm);
         if (!s->nine) return false;
     }
+    if (r.action!=ZC_VIEW && r.action!=ZC_CONTEXT && r.action!=ZC_DISPLAY) {
+        s->now_ms=r.at_ms;
+        if (!r.at_ms || !(r.action==ZC_BACKSPACE || (r.action==ZC_KEY && !strcmp(r.key,"Backspace"))))
+            s->erased_at=s->spare_erases=0;
+    }
     *out = (zc_snapshot){.handled=true};
     if (r.action!=ZC_VIEW && r.action!=ZC_CONTEXT && r.action!=ZC_DISPLAY &&
         !(r.action==ZC_TOGGLE && r.restore && s->english)) {

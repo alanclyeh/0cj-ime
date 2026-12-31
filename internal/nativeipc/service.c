@@ -143,6 +143,10 @@ static const char *boolean(bool value) { return value ? "true" : "false"; }
 static bool input_info(const zc_options *o, zc_ipc_info *out) {
     static const char *const layouts[]={"standard","eten","hsu","pinyin","xiaohe"};
     if ((unsigned)o->layout>ZC_XIAOHE) return false;
+#ifdef ZC_PRODUCT_ZIGEN
+    char erase_ms[16];
+    snprintf(erase_ms,sizeof(erase_ms),"%u",o->double_backspace_ms);
+#endif
     return zc_ipc_info_set(out,"keyboard_layout",layouts[o->layout]) &&
         zc_ipc_info_set(out,"ctrl_punctuation",boolean(o->ctrl_punct)) &&
         zc_ipc_info_set(out,"ctrl_punctuation_keys",ZC_CTRL_PUNCT_KEYS) &&
@@ -160,6 +164,7 @@ static bool input_info(const zc_options *o, zc_ipc_info *out) {
         zc_ipc_info_set(out,"zhuyin_error_hint",boolean(o->error_hint)) &&
 #ifdef ZC_PRODUCT_ZIGEN
         zc_ipc_info_set(out,"guess_ahead",boolean(o->guess_ahead)) &&
+        zc_ipc_info_set(out,"double_backspace_ms",erase_ms) &&
 #endif
         zc_ipc_info_set(out,"personal_learning",boolean(!o->no_learning)) &&
         zc_ipc_info_set(out,"document_context",boolean(!o->document_context_off)) &&

@@ -253,6 +253,7 @@ static bool respond(zc_ipc_client *c) {
     value *reply=d ? yyjson_mut_obj(d) : NULL;
     char *json=NULL;
     size_t n=0;
+    r.at_ms=c->server->opt.now(c->server->opt.host)/1000000;
     if (reply && (c->api ? zc_api_dispatch(c->api,c->server->engine,&c->server->opt,
                                           c->server->draining,d,reply,obj) :
                    dispatch(c,d,reply,op ? yyjson_get_str(op) : "",yyjson_get_uint(id),

@@ -289,6 +289,8 @@ static bool decode(zc_settings *cfg, json *obj) {
     o->no_learning=!flag(obj,"personal_learning",true);
     o->error_hint=flag(obj,"zhuyin_error_hint",true);
     o->guess_ahead=flag(obj,"guess_ahead",false);
+    ms=yyjson_get_uint(yyjson_obj_get(obj,"double_backspace_ms"));
+    o->double_backspace_ms=ms>=200 && ms<=600 && !(ms%100) ? (unsigned)ms : 0;
     o->chinese_completion_off=!flag(obj,"chinese_completion",true);
     o->right_accepts_rewrite=flag(obj,"right_accepts_rewrite",false);
     o->output_simplified=flag(obj,"output_simplified",false);

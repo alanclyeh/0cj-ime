@@ -4,6 +4,7 @@ package settings
 
 import (
 	"errors"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -23,7 +24,7 @@ func TestZigenItems(t *testing.T) {
 			t.Errorf("Keys 還有 %s", key)
 		}
 	}
-	for goos, want := range map[string]int{"linux": 36, "windows": 37, "darwin": 37} {
+	for goos, want := range map[string]int{"linux": 37, "windows": 38, "darwin": 38} {
 		items := s.itemsOn(goos)
 		if len(items) != want {
 			t.Errorf("%s 有 %d 項，應為 %d", goos, len(items), want)
@@ -135,6 +136,51 @@ func TestZigenEveryItemCanBeSaved(t *testing.T) {
 	for _, it := range loaded.Items() {
 		if it.Value != want[it.Key] {
 			t.Errorf("%s 讀回 %s，存的是 %s", it.Key, it.Value, want[it.Key])
+		}
+	}
+}
+
+// 「連按兩次 Backspace 清除字根」預設關，讀不懂的值當關閉，存檔時保留原文。
+func TestZigenDoubleBackspace(t *testing.T) {
+	path := filepath.Join(t.TempDir(), FileName)
+	for _, value := range []string{"200", "300", "400", "500", "600", "off"} {
+		s, err := Load(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := s.Set("double-backspace", value); err != nil {
+			t.Fatal(err)
+		}
+		if err := Save(path, s); err != nil {
+			t.Fatal(err)
+		}
+		back, err := Load(path)
+		if got, _ := back.Value("double-backspace"); err != nil || got != value {
+			t.Fatalf("重新讀取 %s：%q %v", value, got, err)
+		}
+	}
+	s := Default()
+	if got, _ := s.Value("double-backspace"); got != "off" {
+		t.Errorf("預設 %q", got)
+	}
+	for _, bad := range []string{"0", "250", "on", ""} {
+		if s.Set("double-backspace", bad) == nil {
+			t.Errorf("接受了 %q", bad)
+		}
+	}
+	for _, raw := range []string{"250", `"300"`, "true"} {
+		if err := os.WriteFile(path, []byte(`{"schema":1,"double_backspace_ms":`+raw+`}`), 0600); err != nil {
+			t.Fatal(err)
+		}
+		s, err := Load(path)
+		if got, _ := s.Value("double-backspace"); err != nil || got != "off" {
+			t.Fatalf("%s 讀成 %q %v", raw, got, err)
+		}
+		if err := Save(path, s); err != nil {
+			t.Fatal(err)
+		}
+		if b, _ := os.ReadFile(path); !strings.Contains(string(b), `"double_backspace_ms": `+raw) {
+			t.Errorf("存檔後沒有保留 %s：%s", raw, b)
 		}
 	}
 }

@@ -283,6 +283,11 @@ func runningValues(info map[string]string) map[string]string {
 	case "false":
 		out["zhuyin-error-hint"] = "off"
 	}
+	if v := info["double_backspace_ms"]; v == "0" {
+		out["double-backspace"] = "off"
+	} else if v != "" {
+		out["double-backspace"] = v
+	}
 	switch info["guess_ahead"] {
 	case "true":
 		out["guess-ahead"] = "on"

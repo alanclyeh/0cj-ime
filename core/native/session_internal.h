@@ -171,6 +171,8 @@ struct zc_session {
     struct { size_t at, count; bool unselected; } ahead; // 倉頡先猜的字在 menu 的範圍。unselected 是只有猜字、還沒用方向鍵選
     char ahead_left[4*ZC_AHEAD_LEFT+1]; // 外殼在開始組字時讀到的前文，ahead_known 為 false 時用 confirmed
     bool ahead_known;
+    uint64_t now_ms, erased_at; // 這次按鍵與上一次用 Backspace 刪碼的時間，0 是不知道
+    size_t spare_erases; // 連按清掉整個碼之後，還要吃掉幾下 Backspace
     size_t split; // 多字詞後接單字清單的起點
     bool before;
     unsigned display_columns;

@@ -135,6 +135,8 @@ type Settings struct {
 	ZhuyinErrorHint bool `json:"zhuyin_error_hint"`
 	// GuessAhead：倉頡打到一半先猜字。只有靈犀字根讀寫這一欄。
 	GuessAhead bool `json:"guess_ahead,omitempty"`
+	// DoubleBackspaceMS：兩次 Backspace 在這個時間（毫秒）內就清掉整個碼，0 是關閉。只有靈犀字根讀寫這一欄。
+	DoubleBackspaceMS int `json:"double_backspace_ms,omitempty"`
 	// PersonalLearning：記住我選的字詞（#297，跟手機 App 的 personal_learning 同名）。預設 true（缺欄位時也是）。
 	// 關閉時引擎照常選字（神經選字、依前文選字、已學到的資料都照用），只是送出與手選不再寫進個人資料（user.json）。
 	// 「我的詞彙」不受影響。不屬於輸入習慣風格，任何風格都能單獨開關。
@@ -437,6 +439,14 @@ func (s *Settings) UnmarshalJSON(b []byte) error {
 	if product.Zigen {
 		boolean("dayi_address", &s.DayiAddress)
 		boolean("guess_ahead", &s.GuessAhead)
+		if raw, ok := take("double_backspace_ms"); ok {
+			var ms int
+			if json.Unmarshal(raw, &ms) == nil && (ms == 0 || slices.Contains(ShiftTapChoices, ms)) {
+				s.DoubleBackspaceMS = ms
+			} else {
+				kept["double_backspace_ms"] = raw
+			}
+		}
 	}
 	s.AllSymbolsHalfwidth = s.AllSymbolsHalfwidth && s.ShiftSymbolHalfwidth // #282：見欄位說明
 	s.CJKDigitSpace = s.CJKDigitSpace && s.CJKLatinSpace                    // #365：見欄位說明
@@ -555,6 +565,9 @@ func (s Settings) MarshalJSON() ([]byte, error) {
 		if err := typed("guess_ahead", s.GuessAhead); err != nil {
 			return nil, err
 		}
+		if err := typed("double_backspace_ms", s.DoubleBackspaceMS); err != nil {
+			return nil, err
+		}
 	}
 	if s.profiles != "" {
 		put("input_profile", []byte(s.profiles))
@@ -606,7 +619,7 @@ func (s Settings) notes() []string {
 	if s.extra != "" {
 		_ = json.Unmarshal([]byte(s.extra), &kept)
 	}
-	for _, key := range []string{"selection", "punctuation", "document_context", "mixed_input", "english_autocomplete", "left_shift", "esc_clear", "space_selects", "candidate_cursor", "advance_after_select", "chinese_completion", "right_accepts_rewrite", "candidate_layout", "candidate_size", "emoji_shortcut", "emoji_equals_first", "keyboard_layout", "selection_keys", "toggle_key", "shift_tap_ms", "mode_memory", "start_mode", "output_simplified", "simplified_hotkey", "ctrl_punctuation", "shift_symbol_halfwidth", "all_symbols_halfwidth", "cjk_latin_space", "cjk_digit_space", "zhuyin_error_hint", "personal_learning", "caps_lock_english", "mode_switch_hint", "toneless", "dayi_address", "guess_ahead"} {
+	for _, key := range []string{"selection", "punctuation", "document_context", "mixed_input", "english_autocomplete", "left_shift", "esc_clear", "space_selects", "candidate_cursor", "advance_after_select", "chinese_completion", "right_accepts_rewrite", "candidate_layout", "candidate_size", "emoji_shortcut", "emoji_equals_first", "keyboard_layout", "selection_keys", "toggle_key", "shift_tap_ms", "mode_memory", "start_mode", "output_simplified", "simplified_hotkey", "ctrl_punctuation", "shift_symbol_halfwidth", "all_symbols_halfwidth", "cjk_latin_space", "cjk_digit_space", "zhuyin_error_hint", "personal_learning", "caps_lock_english", "mode_switch_hint", "toneless", "dayi_address", "guess_ahead", "double_backspace_ms"} {
 		if raw, ok := kept[key]; ok {
 			out = append(out, fmt.Sprintf("%s：本版不認得 %s，暫用預設值，存檔時保留原值", strings.ReplaceAll(key, "_", "-"), raw))
 			delete(kept, key)
@@ -820,6 +833,12 @@ func (s Settings) valueLabels(key string) map[string]string {
 		out := map[string]string{}
 		for _, ms := range ShiftTapChoices {
 			out[strconv.Itoa(ms)] = strconv.FormatFloat(float64(ms)/1000, 'f', -1, 64) + " 秒"
+		}
+		return out
+	case "double-backspace":
+		out := map[string]string{"off": "關閉"}
+		for _, ms := range ShiftTapChoices {
+			out[strconv.Itoa(ms)] = strconv.FormatFloat(float64(ms)/1000, 'f', -1, 64) + " 秒內"
 		}
 		return out
 	case "shift-symbol-halfwidth":
@@ -1070,6 +1089,15 @@ func specsOn(goos string) []spec {
 	}
 	out = append(out, spec{"shift-tap-ms", shiftTapLabel, shiftTapDescription, strconv.Itoa(DefaultShiftTapMS), tapValues,
 		func(s Settings) string { return strconv.Itoa(s.ShiftTapMillis()) }})
+	if product.Zigen {
+		out = append(out, spec{"double-backspace", "連按兩次 Backspace 清除字根", "打錯時連按兩下就清掉整個碼；速成不適用，按 Esc 一樣能清除。", "off", append([]string{"off"}, tapValues...),
+			func(s Settings) string {
+				if s.DoubleBackspaceMS == 0 {
+					return "off"
+				}
+				return strconv.Itoa(s.DoubleBackspaceMS)
+			}})
+	}
 	// #297：同上放在最後；設定程式排在「選字」頁的「打錯注音時提示」下面。
 	out = append(out, spec{"personal-learning", "記住我選的字詞", personalLearningDescription, "on", []string{"on", "off"},
 		func(s Settings) string { return onOff(s.PersonalLearning) }})
@@ -1594,6 +1622,9 @@ func (s *Settings) set(key, value string) error {
 	case "guess-ahead":
 		s.GuessAhead = value == "on"
 		s.forget("guess_ahead")
+	case "double-backspace":
+		s.DoubleBackspaceMS, _ = strconv.Atoi(value) // off 是 0，其他已核對過是選單裡的值
+		s.forget("double_backspace_ms")
 	case "personal-learning":
 		s.PersonalLearning = value == "on"
 		s.forget("personal_learning")

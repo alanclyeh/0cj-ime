@@ -350,3 +350,20 @@ func TestZigenGuessAheadContract(t *testing.T) {
 		t.Errorf("%+v %v", o, err)
 	}
 }
+
+// 引擎用 0 代表關閉，設定寫 off。
+func TestZigenDoubleBackspaceContract(t *testing.T) {
+	isolatedHome(t)
+	for _, c := range []struct {
+		runtime, running string
+		pending          bool
+	}{{"0", "off", false}, {"300", "300", true}} {
+		doc := buildSettingsDoc(basePath(), modelStatusDial(map[string]string{"double_backspace_ms": c.runtime}, true))
+		if it := item(t, doc, "double-backspace"); it.Value != "off" || it.Pending != c.pending || it.ValueLabels["300"] != "0.3 秒內" {
+			t.Errorf("引擎回報 %s：%+v", c.runtime, it)
+		}
+		if got := runningValues(map[string]string{"double_backspace_ms": c.runtime})["double-backspace"]; got != c.running {
+			t.Errorf("引擎回報 %s：%q", c.runtime, got)
+		}
+	}
+}

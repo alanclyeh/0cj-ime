@@ -53,6 +53,7 @@ typedef struct {
     bool right_accepts_rewrite; // 句尾 → 也接受已顯示的改字建議，預設關閉
     bool error_hint, english_autocomplete, caps_lock_english, no_learning;
     bool guess_ahead; // 倉頡打到一半先猜字，預設關閉
+    unsigned double_backspace_ms; // 逐字送出的輸入法，兩次 Backspace 在這個時間內就清掉整個碼，0 是關閉
     bool shift_symbol_halfwidth, all_symbols_halfwidth, ctrl_punct;
     bool disable_emoji, hide_equals; // 預設等號開啟 Emoji，第一項可選回等號
     bool mixed_input, vocab_keys; // vocab_keys 對應 Preview02 的組字加詞與反悔鍵
@@ -104,6 +105,7 @@ typedef struct {
     bool digit_known, digit_before; // 外殼可在未組字時告知游標前是否為半形數字
     bool restore; // ZC_TOGGLE 立即切回注音，外殼已確認中間沒有其他操作
     const char *left; // KEY 開始組字時游標前的文字，NULL 是沒讀。只有倉頡 guess_ahead 使用
+    uint64_t at_ms; // 按鍵的單調時間（毫秒），0 是不知道。只有 double_backspace_ms 使用
 } zc_request;
 
 enum { ZC_NINE_MAX=12 };

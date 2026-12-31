@@ -70,6 +70,8 @@ func keywords(key string) []string {
 		return []string{"嗶聲", "音效", "錯誤", "聲音"}
 	case "guess-ahead":
 		return []string{"預測", "聯想", "補完", "倉頡"}
+	case "double-backspace":
+		return []string{"退格", "刪除", "清掉", "打錯"}
 	case "shift-tap-ms":
 		return []string{"中英切換", "延遲", "靈敏度", "誤觸"}
 	case "personal-learning":

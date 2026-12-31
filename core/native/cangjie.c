@@ -557,6 +557,30 @@ static zc_root_result choose(zc_session *s, const char *k, bool send, zc_snapsho
     return zc_turns_page(s,k) ? ZC_ROOT_MENU : ZC_ROOT_DONE;
 }
 
+static bool erased_recently(const zc_session *s) {
+    return s->erased_at && s->now_ms-s->erased_at<=s->opt.double_backspace_ms;
+}
+
+// 連按兩次 Backspace 清掉整個碼。
+static zc_root_result erase(zc_session *s, bool all) {
+    if (!all && erased_recently(s)) {
+        s->spare_erases=s->py_n-1;
+        all=true;
+    }
+    s->py_n=all ? 0 : s->py_n-1;
+    s->py[s->py_n]=0;
+    s->erased_at=s->opt.double_backspace_ms ? s->now_ms : 0;
+    return result(list_words(s,false));
+}
+
+// 習慣一碼按一下的人會繼續按完，多的幾下不能刪到已經送出的字。
+static bool absorb_erase(zc_session *s) {
+    if (!s->spare_erases || !erased_recently(s)) return false;
+    --s->spare_erases;
+    s->erased_at=s->now_ms;
+    return true;
+}
+
 static zc_root_result choosing_key(zc_session *s, const char **key, zc_snapshot *out) {
     const zc_table *t=s->opt.table;
     const char *k=*key, *digit=zc_menu_digit(k);
@@ -568,9 +592,7 @@ static zc_root_result choosing_key(zc_session *s, const char **key, zc_snapshot 
     }
     if (!strcmp(k," ") || !strcmp(k,"Enter")) return result(zc_cangjie_pick(s,id));
     if (!strcmp(k,"Backspace") || !strcmp(k,"Escape")) {
-        s->py_n=*k=='B' ? s->py_n-1 : 0;
-        s->py[s->py_n]=0;
-        return result(list_words(s,false));
+        return erase(s,*k=='E');
     }
     const char *at=digit || !k[1] ? strchr(s->keys,digit ? *digit : *k) : NULL;
     if (at) {
@@ -659,11 +681,9 @@ zc_root_result zc_cangjie_key(zc_session *s, const char **key, zc_snapshot *out)
         if (s->py_n==longest) return refuse(s,out);
         return result(zc_root_append(s,*k) && list_words(s,false));
     }
-    if (!s->py_n) return ZC_ROOT_PASS;
+    if (!s->py_n) return !strcmp(k,"Backspace") && absorb_erase(s) ? ZC_ROOT_DONE : ZC_ROOT_PASS;
     if (!strcmp(k,"Backspace") || !strcmp(k,"Escape")) {
-        s->py_n=*k=='B' ? s->py_n-1 : 0;
-        s->py[s->py_n]=0;
-        return result(list_words(s,false));
+        return erase(s,*k=='E');
     }
     if (s->ahead.count && !strcmp(k,"Tab")) return result(zc_cangjie_pick(s,s->ahead.at));
     // 只有先猜的字時還沒有選哪一個，方向鍵才開始選。空白、Enter 與標點照沒有字的碼。

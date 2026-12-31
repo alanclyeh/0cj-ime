@@ -16,6 +16,14 @@ let codes: [String: (CGKeyCode, CGEventFlags)] = [
 // 當掉會跳出系統視窗，按「重新打開」又會不帶參數啟動。先檢查完再碰桌面。
 guard CommandLine.arguments.count > 1 else { print("用法：desktop <報告.txt> [unavailable | 模式…]"); exit(2) }
 let options = Array(CommandLine.arguments.dropFirst(2))
+// 給外層腳本用，不開視窗：current 印出目前的輸入法，restore <代號> 換回去（測試當掉時）。
+if CommandLine.arguments[1] == "current" {
+    print(property(TISCopyCurrentKeyboardInputSource().takeRetainedValue(), kTISPropertyInputSourceID) ?? ""); exit(0)
+}
+if CommandLine.arguments[1] == "restore", let id = options.first {
+    let list = TISCreateInputSourceList([kTISPropertyInputSourceID: id] as CFDictionary, false)?.takeRetainedValue() as? [TISInputSource] ?? []
+    exit(list.first.map { TISSelectInputSource($0) } == noErr ? 0 : 1)
+}
 let codeOf: [Character: String] = [
     "牛": "hq", "肉": "obo", "台": "ir", "北": "lmp", "車": "jwj", "我": "hqi", "想": "dup", "喝": "rapp", "咖": "rksr", "珍": "mgohh", "珠": "mghjd",
     "奶": "vnhs", "對": "tgdi", "不": "mf", "高": "yrbr", "速": "ydl", "公": "ci", "便": "omlk", "利": "hdln", "商": "ycbr", "手": "q", "機": "dvii",
@@ -170,8 +178,8 @@ func doubleBackspace() {
     mode("Cangjie")
     restore = ("double-backspace", setting("double-backspace"))
     let five = ["y", "r", "h", "h", "i"]
-    /// 前面先有一個已經送出的「牛」，再打五碼。
-    func start(_ field: Box) { field.clear(); other.focus(); field.focus(); field.press("h", "q", "Space"); field.press(five) }
+    /// 前面先有一個已經送出的「牛」，再打五碼。先按 Esc：上一項沒打完的碼在換輸入框時會送出字母。
+    func start(_ field: Box) { field.focus(); field.press("Escape"); field.clear(); other.focus(); field.focus(); field.press("h", "q", "Space"); field.press(five) }
     set("double-backspace", "300"); pump(1)
     for field in [box, blind] {
         let name = field === blind ? "讀不到前文" : "讀得到前文"
@@ -237,6 +245,7 @@ final class Box {
     func press(_ names: String...) { press(names) }
     func press(_ names: [String]) {
         for name in names {
+            if !app.isActive { finish("FAIL 焦點跑掉，停止測試") }
             if name == "Shift" {
                 for flags: CGEventFlags in [.maskShift, []] {
                     let event = CGEvent(keyboardEventSource: nil, virtualKey: 60, keyDown: flags == .maskShift)!

@@ -23,7 +23,7 @@ func TestZigenItems(t *testing.T) {
 			t.Errorf("Keys 還有 %s", key)
 		}
 	}
-	for goos, want := range map[string]int{"linux": 35, "windows": 36, "darwin": 36} {
+	for goos, want := range map[string]int{"linux": 36, "windows": 37, "darwin": 37} {
 		items := s.itemsOn(goos)
 		if len(items) != want {
 			t.Errorf("%s 有 %d 項，應為 %d", goos, len(items), want)

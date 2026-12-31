@@ -983,6 +983,7 @@ func statusMap(base, installed string, dial autoupdate.Dialer) map[string]any {
 				delete(values, key)
 			}
 			values["dayi_address"] = st.DayiAddress
+			values["guess_ahead"] = st.GuessAhead
 		}
 		out["settings"] = values
 	}

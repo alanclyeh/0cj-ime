@@ -185,9 +185,11 @@ final class EngineSession {
         self.connection = connection
         self.inputAllowed = inputAllowed
     }
-    func reset() { id = nil; digitPassed = false; refused = false; connection.disconnect() }
+    func reset() { id = nil; guessesAhead = false; digitPassed = false; refused = false; connection.disconnect() }
 
     private(set) var kind = InputKind.current
+    /// 倉頡打到一半先猜字開著（open 回報的 guess_ahead）：開始組字的第一鍵要帶前文。
+    private(set) var guessesAhead = false
     /// 這條連線的引擎開不了 `kind`：按鍵一律交還 App，不用注音代打。連線保留著，引擎換掉（連線被關）就重新確認。
     private(set) var refused = false
     /// 換成另一種輸入法：下一個按鍵開新的 session。呼叫端先送出組字。
@@ -313,13 +315,16 @@ final class EngineSession {
         return left ? Self.leftShiftSetting : Self.rightShiftSetting
     }
 
-    func handle(_ request: Request) throws -> Snapshot {
+    /// left：開始組字的第一鍵才給，引擎要前文時才呼叫。
+    func handle(_ request: Request, left: (() -> String)? = nil) throws -> Snapshot {
+        var request = request
         do {
             try requireOrdinaryInput()
             if id == nil {
                 let reply = try open()
                 let opened = reply.session
                 if let info = reply.info { Self.update(from: info, kind: kind) }
+                guessesAhead = contextEnabled && kind == .cangjie && reply.info?["guess_ahead"] == "true"
                 id = opened
                 if contextEnabled, let opened {
                     try requireOrdinaryInput()
@@ -328,6 +333,7 @@ final class EngineSession {
                                                       req: Request(type: "context", contextEnabled: true)))
                 }
             }
+            if guessesAhead, let left { request.left = left() }
             try requireOrdinaryInput()
             guard let id,
                   let snapshot = try connection.call(Envelope(op: "handle", session: id, req: request)).snapshot else {

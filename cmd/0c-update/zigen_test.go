@@ -331,3 +331,22 @@ func TestZigenVocabOffline(t *testing.T) {
 		}
 	}
 }
+
+// 「打到一半先猜字」預設關；引擎回報的值和設定不同時顯示還沒套用。
+func TestZigenGuessAheadContract(t *testing.T) {
+	isolatedHome(t)
+	find := func(runtime string) settingsItem {
+		t.Helper()
+		doc := buildSettingsDoc(basePath(), modelStatusDial(map[string]string{"guess_ahead": runtime}, true))
+		return item(t, doc, "guess-ahead")
+	}
+	if it := find("false"); it.Value != "off" || it.Pending {
+		t.Errorf("預設 %+v", it)
+	}
+	if it := find("true"); it.Value != "off" || !it.Pending {
+		t.Errorf("引擎還開著時 %+v", it)
+	}
+	if o, err := parseSetArgs([]string{"guess-ahead", "on", "-apply"}); err != nil || len(o.pairs) != 1 {
+		t.Errorf("%+v %v", o, err)
+	}
+}

@@ -1,5 +1,6 @@
 #include "zigen.h"
 #include "scalar.h"
+#include "zhconv.h"
 
 #include <stdlib.h>
 
@@ -8,8 +9,10 @@
 // 打錯一碼時列出可能要打的字：打錯、少打、多打一碼，或相鄰兩碼對調。
 // 碼表（opt.table）打法相同，字根鍵、選字鍵和候選順序照碼表，見 docs/zigen-tables.md。
 // 行列、大易的空白不直接送同碼的第一個字，先停下來選（root_choosing）；使用者匯入的碼表照倉頡，空白就送。
+// 倉頡的 opt.guess_ahead 開啟時，打到一半就先列出碼更長的字，Tab 收下第一個。
 
-enum { GUESSES=20, MATCHES=50 };
+enum { GUESSES=20, MATCHES=50, AHEAD=3 };
+static const double SURE=.7; // 第一個猜字佔的分數超過這個比例才標示 Tab
 typedef struct { zc_entry entry; zc_syllable code; double weight, common; size_t order; } guess;
 typedef struct { guess *items; size_t count, cap; } guess_list;
 
@@ -93,8 +96,8 @@ static const char *han_tail(const char *text) {
     return text;
 }
 
-// 接在前文後面最合理的字排前面。沒有前文（剛換輸入框、外殼無法確認、關掉「依前文選字」）時照字頻。
-static bool rank(zc_session *s, guess_list *list, size_t limit) {
+// 接在前文 text 後面最合理的字排前面。沒有前文（剛換輸入框、外殼無法確認、關掉「依前文選字」）時照字頻。
+static bool rank(zc_session *s, guess_list *list, size_t limit, const char *text) {
     if (!list->count) return true;
     guess *g=list->items;
     size_t n=0;
@@ -104,9 +107,9 @@ static bool rank(zc_session *s, guess_list *list, size_t limit) {
     list->count=n;
     const zc_lm *lm=s->d->lm;
     for (size_t i=0; i<n; ++i) g[i].weight=g[i].common=s->opt.table ? frequency(s,g[i].entry) : g[i].common;
-    if (*s->confirmed.text) {
+    if (*text) {
         // 確認過前文且最後是標點時，仍以句首的機率排序。
-        const char *left=han_tail(s->confirmed.text);
+        const char *left=han_tail(text);
         if (!left) return false;
         zc_lm_next *next=malloc(n*sizeof(*next));
         if (!next) return false;
@@ -152,7 +155,7 @@ static bool find_guesses(zc_session *s, guess_list *list) {
         near[i+1]=code[i];
         if (!look_up(s,list,near,n)) return false;
     }
-    if (!rank(s,list,GUESSES)) return false;
+    if (!rank(s,list,GUESSES,s->confirmed.text)) return false;
     for (size_t i=0; i<list->count; ++i) {
         if (!zc_offer(s,list->items[i].entry,s->cursor,0,false)) return false;
         option *o=s->menu+s->options-1;
@@ -213,7 +216,7 @@ static bool find_forgotten(zc_session *s, const char *star, guess_list *list) {
         g.order=(n<<24)+r.begin; // 最短的碼
         if (n>=head+rest && !memcmp(g.code.text+n-rest,tail,rest) && !add(list,g)) return false;
     }
-    if (!rank(s,list,MATCHES)) return false;
+    if (!rank(s,list,MATCHES,s->confirmed.text)) return false;
     for (size_t i=0; i<list->count; ++i) {
         if (!zc_offer(s,list->items[i].entry,s->cursor,0,false)) return false;
         option *o=s->menu+s->options-1;
@@ -228,6 +231,93 @@ static bool find_forgotten(zc_session *s, const char *star, guess_list *list) {
 static bool offer_forgotten(zc_session *s, const char *star) {
     guess_list list={0};
     bool ok=find_forgotten(s,star,&list);
+    free(list.items);
+    return ok;
+}
+
+static bool guesses_ahead(const zc_session *s) { return s->opt.guess_ahead && s->opt.kind==ZC_KIND_CANGJIE && !s->opt.table; }
+
+// 輸出簡體字時 App 裡的字是簡體，語言模型是繁體。一個簡體字對到多個繁體字時取最常用的。
+static void traditional(const zc_lm *lm, char *text) {
+    char out[4*ZC_AHEAD_LEFT+1]="", *end=out;
+    for (const char *p=text; *p;) {
+        char best[5]={0}, one[5], other[5];
+        size_t n=0, row=0;
+        do one[n++]=*p++; while ((*p&0xc0)==0x80);
+        one[n]=0;
+        strcpy(best,one);
+        double top=zc_lm_uni(lm,zc_lm_find(lm,one,n));
+        while (zc_next_traditional(&row,one,other)) {
+            double p2=zc_lm_uni(lm,zc_lm_find(lm,other,strlen(other)));
+            if (p2>top) { top=p2; strcpy(best,other); }
+        }
+        end+=strlen(strcpy(end,best));
+    }
+    strcpy(text,out);
+}
+
+// 開始組字時外殼讀到的游標前文字，只給先猜字用；補全、學習與 * 仍看引擎確認過的前文。NULL 是外殼沒讀。
+void zc_cangjie_left(zc_session *s, const char *text) {
+    s->ahead_known=false;
+    *s->ahead_left=0;
+    if (!text || !guesses_ahead(s) || !s->document_enabled || s->opt.document_context_off ||
+        s->privacy || s->paused || s->english) return;
+    const char *run=han_tail(text);
+    if (!run) return;
+    size_t n=0;
+    for (const char *p=run; *p; ++p) n+=(*p&0xc0)!=0x80;
+    for (; n>ZC_AHEAD_LEFT; --n) do ++run; while ((*run&0xc0)==0x80);
+    strcpy(s->ahead_left,run);
+    if (s->opt.output_simplified) traditional(s->d->lm,s->ahead_left);
+    s->ahead_known=true;
+}
+
+// z 與 yyy 開頭是符號碼，其中的蘇州碼子在 Unicode 也算漢字。
+static bool is_character(const guess *g) {
+    const char *p=g->entry.surface;
+    uint32_t c;
+    return *g->code.text!='z' && strncmp(g->code.text,"yyy",3) &&
+        zc_next_scalar(&p,p+g->entry.bytes,&c) && zc_is_han(c);
+}
+
+static bool find_ahead(zc_session *s, guess_list *list) {
+    zc_range r=starting(s,s->py,s->py_n);
+    for (guess g={0}; r.begin<r.end; ++r.begin) {
+        if (!zc_lex_entry(s->d->lex,r.begin,&g.entry) || !zc_lex_reading(s->d->lex,r.begin,0,&g.code)) return false;
+        g.order=(strlen(g.code.text)<<24)+r.begin;
+        if (is_character(&g) && !add(list,g)) return false;
+    }
+    const char *left=s->privacy || s->paused ? "" : han_tail(s->ahead_known ? s->ahead_left : s->confirmed.text);
+    if (!left || !rank(s,list,SIZE_MAX,left)) return false;
+    double by_context=0, by_frequency=0;
+    for (size_t i=0; i<list->count; ++i) {
+        by_context+=list->items[i].weight;
+        by_frequency+=list->items[i].common;
+    }
+    s->ahead.at=s->options;
+    for (size_t i=0; i<list->count && s->ahead.count<AHEAD; ++i) {
+        guess g=list->items[i];
+        bool known=false;
+        for (size_t j=0; j<s->ahead.at && !known; ++j)
+            known=strlen(s->menu[j].word)==g.entry.bytes && !memcmp(s->menu[j].word,g.entry.surface,g.entry.bytes);
+        if (known) continue;
+        if (!zc_offer(s,g.entry,s->cursor,0,false)) return false;
+        option *o=s->menu+s->options-1;
+        if (!(o->readings=malloc(sizeof(*o->readings)))) return false;
+        *o->readings=g.code;
+        o->reading_count=1;
+        bool sure=by_context>0 ? g.weight>SURE*by_context : g.common>SURE*by_frequency;
+        if (!s->ahead.count++ && sure) {
+            if (!(o->note=malloc(sizeof("Tab")))) return false;
+            strcpy(o->note,"Tab");
+        }
+    }
+    return true;
+}
+
+static bool offer_ahead(zc_session *s) {
+    guess_list list={0};
+    bool ok=find_ahead(s,&list);
     free(list.items);
     return ok;
 }
@@ -285,7 +375,10 @@ static bool offer_quick(zc_session *s) {
 }
 static size_t quick_slot(const option *o) { return (size_t)(1/o->order+0.5)-1; }
 
-static bool exact(const zc_session *s) { return s->options && !s->menu[0].note && !forgotten(s); }
+// 碼有對應的字。猜測、先猜的字與 * 查到的都不算。
+static bool exact(const zc_session *s) {
+    return s->options && !s->menu[0].note && !forgotten(s) && !(s->ahead.count && !s->ahead.at);
+}
 
 static bool offer_words(zc_session *s) {
     return offer_code(s,s->py,s->py_n) && (s->options || offer_nth(s));
@@ -304,8 +397,11 @@ static bool list_words(zc_session *s, bool guessing) {
     if (!offer_words(s)) return false;
     // 行列的 w1、大易的 =, 列出來就能選。
     if (t && s->options && s->py_n>1 && strpbrk(s->py,t->symbols)) s->root_choosing=true;
+    bool found=s->options!=0;
+    if (!guessing && guesses_ahead(s) && !offer_ahead(s)) return false;
+    s->ahead.unselected=!found && s->ahead.count;
     // 碼表的使用者記的是第幾個字，有字時後面不接猜測的。
-    if ((s->opt.table ? guessing && !s->options : guessing || (s->options && s->py_n>1)) && !offer_guesses(s)) return false;
+    if ((s->opt.table ? guessing && !found : guessing || (found && s->py_n>1)) && !offer_guesses(s)) return false;
     s->passive_menu=s->options!=0;
     return true;
 }
@@ -569,7 +665,14 @@ zc_root_result zc_cangjie_key(zc_session *s, const char **key, zc_snapshot *out)
         s->py[s->py_n]=0;
         return result(list_words(s,false));
     }
-    if (s->options) {
+    if (s->ahead.count && !strcmp(k,"Tab")) return result(zc_cangjie_pick(s,s->ahead.at));
+    // 只有先猜的字時還沒有選哪一個，方向鍵才開始選。空白、Enter 與標點照沒有字的碼。
+    if (s->ahead.unselected && moves(k) && strncmp(k,"Page",4)) {
+        s->ahead.unselected=false;
+        if (!strcmp(k,"Up") || !strcmp(k,"End")) s->highlight=s->options-1;
+        return ZC_ROOT_DONE;
+    }
+    if (s->options && (digit || !s->ahead.unselected)) {
         if (pick) return ZC_ROOT_MENU;
         if (digit && (!t || strchr(s->keys,*digit))) { *key=digit; return ZC_ROOT_MENU; }
         bool send=!strcmp(k," ") || !strcmp(k,"Enter");
@@ -579,7 +682,8 @@ zc_root_result zc_cangjie_key(zc_session *s, const char **key, zc_snapshot *out)
     } else if (!strcmp(k," ") || !strcmp(k,"Down")) {
         if (!list_words(s,true)) return ZC_ROOT_ERROR;
         s->root_failed=t!=NULL;
-        return s->options ? ZC_ROOT_DONE : refuse(s,out);
+        if (s->options) return ZC_ROOT_DONE;
+        return !guesses_ahead(s) || list_words(s,false) ? refuse(s,out) : ZC_ROOT_ERROR; // 猜不到時留著原本的猜字
     } else if (!strcmp(k,"Enter")) return result(zc_cangjie_close(s));
     if (k[1] && strncmp(k,"KP",2)) return ZC_ROOT_DONE; // Tab、Delete 等編輯鍵不動還沒打完的碼
     // 標點接在後面時先收下前一個字。沒有字的碼不能悄悄送出字母。

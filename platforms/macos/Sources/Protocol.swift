@@ -13,8 +13,10 @@ struct Request: Codable {
     /// key：游標前一個字是不是阿拉伯數字（#337，proto.Request.DigitBefore）。外殼在開始組字的第一鍵讀到時才帶，
     /// 只有是／不是，不送那個字；nil（沒讀或讀不到）時沒有這個欄位，引擎照它自己記的。
     var digitBefore: Bool? = nil
+    /// key：倉頡打到一半先猜字時，開始組字的第一鍵帶游標前的漢字（LeftText）。
+    var left: String? = nil
     enum CodingKeys: String, CodingKey {
-        case type, key, index, on, restore
+        case type, key, index, on, restore, left
         case contextEnabled = "context_enabled"
         case contextID = "context_id"
         case digitBefore = "digit_before"

@@ -38,6 +38,7 @@ const (
 	ipcAllHalf            = 1 << 16
 	ipcShiftHalf          = 1 << 17
 	ipcRightRewrite       = 1 << 20
+	ipcGuessAhead         = 1 << 21
 	ipcHideEquals         = 1 << 23
 	ipcDigitSpace         = 1 << 24
 	ipcNoEmoji            = 1 << 25

@@ -71,6 +71,7 @@ bool zc_ipc_request(field *obj, zc_request *out, bool *simplified) {
         !fits_size(index) || !fits_size(to) || !fits_size(length) || !fits_size(columns)) return false;
     r.digit_known=get(obj,"digit_before")!=NULL;
     r.context_id=yyjson_get_uint(context);
+    if (get(obj,"left") && !(r.left=zc_ipc_string(obj,"left"))) return false;
     *simplified=!strcmp(type,"output_simplified");
     r.action=action(type);
     r.key=key;

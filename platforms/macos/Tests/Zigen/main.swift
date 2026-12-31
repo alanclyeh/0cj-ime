@@ -2,13 +2,14 @@ import AppKit
 import Carbon
 
 // 以正式的輸入控制器走過倉頡、速成、行列與大易的規則，與引擎開不了的輸入法（以 -D ZIGEN 建置），規則同 platforms/linux-fcitx5/test/zigen_probe.py。
-// 由 run.py 起引擎。參數：socket <正式> <缺詞庫，之後換成正式> <舊引擎> <啟動檔> <換引擎檔>
+// 由 run.py 起引擎。參數：socket <正式> <缺詞庫，之後換成正式> <舊引擎> <啟動檔> <換引擎檔> <打開 guess-ahead>
 let codes: [String: (UInt16, String)] = [
     "Space": (49, " "), "Enter": (36, "\r"), "Escape": (53, "\u{1b}"), "Backspace": (51, "\u{7f}"), "Left": (123, "\u{f702}"),
     "KP2": (84, "2"), "a": (0, "a"), "d": (2, "d"), "f": (3, "f"), "h": (4, "h"), "i": (34, "i"), "j": (38, "j"), "p": (35, "p"),
     "q": (12, "q"), "u": (32, "u"), "v": (9, "v"), "z": (6, "z"), "1": (18, "1"), "2": (19, "2"), "3": (20, "3"), "4": (21, "4"),
     "5": (23, "5"), "7": (26, "7"), ",": (43, ","), "0": (29, "0"), "t": (17, "t"), "w": (13, "w"), "'": (39, "'"), "[": (33, "["),
     "=": (24, "="), "Down": (125, "\u{f701}"), "Tab": (48, "\t"), "BackTab": (48, "\u{19}"),
+    "n": (45, "n"),
 ]
 
 final class Box {
@@ -29,7 +30,7 @@ final class Box {
     }
     func press(_ names: String...) {
         for name in names {
-            if name == "Shift" { shift(); continue }
+            if name == "Shift" { Self.shift(controller, client); continue }
             let (code, text) = codes[name]!
             let flags: NSEvent.ModifierFlags = name == "KP2" ? .numericPad : name == "BackTab" ? .shift : ["Left", "Down"].contains(name) ? [.numericPad, .function] : []
             let event = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: flags, timestamp: ProcessInfo.processInfo.systemUptime,
@@ -38,7 +39,7 @@ final class Box {
             if !controller.handle(event, client: client) { passed.append(name) }
         }
     }
-    private func shift() {
+    static func shift(_ controller: LingxiInputController, _ client: IMKTextInput) {
         for flags: CGEventFlags in [.maskShift, []] {
             let event = CGEvent(keyboardEventSource: nil, virtualKey: 60, keyDown: true)!
             event.type = .flagsChanged
@@ -241,4 +242,140 @@ let done = CommandLine.arguments[5] + ".done", limit = Date(timeIntervalSinceNow
 while !FileManager.default.fileExists(atPath: done), Date() < limit { Thread.sleep(forTimeInterval: 0.02) }
 b.press("h", "q", "i", "Space"); b.waitFor("我"); b.expect("換引擎後不必重開輸入框", text: "我", candidates: [])
 b.blur()
+
+// 打到一半先猜字：同樣的前文，同一個碼每次列出的字都要相同。
+// 「動」比「景」常用；前面是「風」時「景」排第一。
+final class Doc: IMKTextInput {
+    enum Reads { case all, none, start, stale }
+    var reads: Reads // stale：晚一步才更新；start：一律說游標在開頭
+    var text = "", marked = "", selection = 0
+    var seen = "", reads16 = 0, onInsert = {}
+    init(_ reads: Reads) { self.reads = reads }
+    func set(_ next: String) { seen = text; text = next }
+    private var shown: NSString { (reads == .stale ? seen : text) as NSString }
+    func bundleIdentifier() -> String! { "test.doc" }
+    func overrideKeyboard(withKeyboardNamed: String!) {}
+    func insertText(_ value: Any!, replacementRange: NSRange) {
+        set(text + ((value as? String) ?? (value as? NSAttributedString)?.string ?? ""))
+        marked = ""
+        onInsert()
+    }
+    func selectedRange() -> NSRange {
+        switch reads {
+        case .none: return NSRange(location: NSNotFound, length: 0)
+        case .start: return NSRange(location: 0, length: 0)
+        default: return NSRange(location: shown.length - selection, length: selection)
+        }
+    }
+    func markedRange() -> NSRange { NSRange(location: marked.isEmpty ? NSNotFound : (text as NSString).length, length: (marked as NSString).length) }
+    func attributedSubstring(from range: NSRange) -> NSAttributedString! {
+        if range.length > 1 { reads16 += 1 }
+        return (reads == .all || reads == .stale) && NSMaxRange(range) <= shown.length ? NSAttributedString(string: shown.substring(with: range)) : nil
+    }
+    func attributes(forCharacterIndex: Int, lineHeightRectangle: UnsafeMutablePointer<NSRect>!) -> [AnyHashable: Any]! { [:] }
+    func firstRect(forCharacterRange: NSRange, actualRange: NSRangePointer!) -> NSRect { .zero }
+    func windowLevel() -> Int32 { 0 }
+    func setMarkedText(_ value: Any!, selectionRange: NSRange, replacementRange: NSRange) {
+        marked = (value as? NSAttributedString)?.string ?? ""
+    }
+}
+final class Field {
+    let doc: Doc, controller: LingxiInputController
+    init(_ reads: Doc.Reads, _ text: String = "") {
+        doc = Doc(reads)
+        doc.text = text; doc.seen = text
+        controller = LingxiInputController(client: TextClient())
+        focus()
+    }
+    func focus() {
+        controller.activateServer(doc)
+        controller.setValue("com.biggo.inputmethod.zigen.Cangjie", forTag: Int(kTextServiceInputModePropertyTag), client: doc)
+    }
+    func blur() { controller.deactivateServer(doc) }
+    /// 輸入法不處理的退格由 App 刪一個字，其他放行的鍵只動游標。
+    func press(_ names: String..., flags: NSEvent.ModifierFlags = []) {
+        for name in names {
+            if name == "Shift" { Box.shift(controller, doc); continue }
+            let (code, text) = codes[name]!
+            let event = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: flags, timestamp: ProcessInfo.processInfo.systemUptime,
+                                         windowNumber: 0, context: nil, characters: text, charactersIgnoringModifiers: text,
+                                         isARepeat: false, keyCode: code)!
+            if !controller.handle(event, client: doc), name == "Backspace", !doc.text.isEmpty { doc.set(String(doc.text.dropLast())) }
+        }
+    }
+    func wind() { press("h", "n", "i", "Space") }
+    /// 打 a 看清單，再取消，回到還沒打的樣子。
+    func guesses(cancel: String = "Escape") -> [String] {
+        press("a")
+        let shown = (CandidatePanel.shown?.candidates?.items ?? []).map { [$0.text, $0.note].compactMap { $0 }.joined(separator: " ") }
+        press(cancel)
+        return shown
+    }
+}
+func same(_ step: String, _ got: [String], _ want: [String]) { check("\(step)：\(got)", got == want) }
+let after = ["景 Tab", "動"], none = ["動 Tab", "景"]
+ControllerTestHost.socketPath = CommandLine.arguments[6]
+// 引擎剛連上、還沒問過設定的第一個鍵也要拿到前文。
+var f = Field(.all, "風")
+same("一開始就在字的後面", f.guesses(), after)
+for (reads, name) in [(Doc.Reads.all, "讀得到"), (.none, "讀不到"), (.start, "只回報開頭"), (.stale, "慢一步")] {
+    f = Field(reads)
+    for i in 1...3 { same("\(name)：句首第 \(i) 次", f.guesses(), none) }
+    f.wind()
+    for i in 1...3 {
+        same("\(name)：風後 Esc 取消第 \(i) 次", f.guesses(), after)
+        same("\(name)：風後退格取消第 \(i) 次", f.guesses(cancel: "Backspace"), after)
+    }
+    f.press("h", "q", "i", "Space"); same("\(name)：接著送出我", f.guesses(), ["動", "景"])
+    f.press("Backspace"); same("\(name)：刪掉剛送出的我", f.guesses(), after)
+    f.press("a", "Tab"); check("\(name)：Tab 收下", f.doc.text == "風景")
+    f.press("Backspace"); same("\(name)：刪掉剛收下的景", f.guesses(), after)
+    f.press("Escape", "Escape"); same("\(name)：多按 Esc", f.guesses(), after)
+    f.press(","); same("\(name)：標點隔開", f.guesses(), none)
+    f.wind(); same("\(name)：標點後重新算", f.guesses(), after)
+    f = Field(reads); f.wind(); f.press("Backspace")
+    same("\(name)：刪光自己送出的字", f.guesses(), none); same("\(name)：刪光後再打", f.guesses(), none)
+}
+// 會讓記住的字不可靠的動作：讀不到就當作沒有前文，讀得到就照讀到的。
+for (name, act) in [("方向鍵", { $0.press("Left") }), ("Enter", { $0.press("Enter") }),
+                    ("快捷鍵", { $0.press("v", flags: .command) }),
+                    ("換輸入框再回來", { $0.blur(); $0.focus() }), ("App 結束組字", { $0.controller.commitComposition($0.doc) }),
+                    ("點滑鼠", { _ in Thread.sleep(forTimeInterval: 0.02); LingxiInputController.lastClick = { 0.01 } })] as [(String, (Field) -> Void)] {
+    f = Field(.none); f.wind(); act(f)
+    same("讀不到：\(name)後沒有前文", f.guesses(), none)
+    f = Field(.all); f.wind(); act(f)
+    same("讀得到：\(name)後照讀到的", f.guesses(), after)
+    LingxiInputController.lastClick = { .infinity }
+}
+// App 自己改掉文字：過了更新時限就照讀到的。
+f = Field(.all); f.wind(); f.doc.text = "動"; f.doc.seen = "動"; Thread.sleep(forTimeInterval: 0.6)
+same("App 自己改了文字", f.guesses(), ["動", "景"])
+f = Field(.all, "風"); _ = f.guesses(); f.wind(); f.doc.text = ""; f.doc.seen = ""; Thread.sleep(forTimeInterval: 0.6)
+same("App 自己清空文字", f.guesses(), none)
+f = Field(.start); f.wind(); Thread.sleep(forTimeInterval: 0.6); same("只回報開頭：過了時限仍用自己記的", f.guesses(), after)
+// 同一個 App 先後有讀得到、只回報開頭的輸入框。
+f = Field(.all, "風"); _ = f.guesses(); f.blur(); f.doc.reads = .start; f.focus(); f.wind(); Thread.sleep(forTimeInterval: 0.6)
+same("換到只回報開頭的輸入框", f.guesses(), after)
+f = Field(.none); f.wind(); f.press("h", "q", "Space"); Thread.sleep(forTimeInterval: 0.02); LingxiInputController.lastClick = { 0.01 }
+f.press("Backspace"); LingxiInputController.lastClick = { .infinity }
+same("讀不到：點滑鼠後再退格", f.guesses(), none)
+f = Field(.stale, "風動"); _ = f.guesses(); f.press("Backspace")
+same("慢一步：刪掉原本就在的字", f.guesses(), after)
+f = Field(.stale, "風動"); f.press("Backspace")
+same("慢一步：一開始就刪字", f.guesses(), after)
+f.doc.seen = f.doc.text; same("慢一步：跟上之後", f.guesses(), after)
+f = Field(.stale); f.wind(); f.press("h", "q", "Space", "Backspace", "Backspace"); f.doc.seen = "風牛"
+same("慢兩步：連刪兩個字", f.guesses(), none)
+// 送出時焦點跳到空的輸入框，不能把送出的字帶過去。
+f = Field(.all); f.doc.onInsert = { [unowned f] in f.blur(); f.focus(); f.doc.text = "" }
+f.wind(); f.doc.onInsert = {}; same("送出時換了輸入框", f.guesses(), none)
+f = Field(.all, "風風"); f.press("Shift"); f.doc.reads16 = 0; f.press("a", "a")
+check("英文模式不讀前文", f.doc.reads16 == 0); f.press("Shift")
+f = Field(.all, "風"); f.doc.selection = 1; same("選取文字時沒有前文", f.guesses(), none)
+f.doc.selection = 0; f.doc.text = "風。"; same("隔著標點", f.guesses(), none)
+f.doc.text = "動動動動動動動動動動動動動動動動動動風"; same("前面很長", f.guesses(), after)
+f.blur()
+// 開關關閉時不讀、不送前文，和原來一樣。
+ControllerTestHost.socketPath = CommandLine.arguments[1]
+f = Field(.all, "風"); f.press("a"); check("關閉時不列", CandidatePanel.shown?.candidates == nil); f.press("Escape"); f.blur()
 print("靈犀字根：全部通過")

@@ -104,7 +104,7 @@ tar -xzf 0c-<版本>-macos-arm64-preview.tar.gz && cd 0c-<版本>-macos-arm64-pr
 - 診斷計數（#266，`Sources/ShellStats.swift`）：啟用／停用次數、`handle` 收到的 keyDown 次數、最後一次啟用與按鍵、最近一次睡眠與喚醒（`NSWorkspace` 通知）的時間、喚醒後的啟用與按鍵次數、浮動組字次數與用在哪些 App（只有 bundle ID），寫在 `~/Library/Application Support/0c/input-method-stats.json`（有變化後最多每 5 秒寫一次，睡眠、喚醒、浮動組字時立即寫）。`0c-update status -json -diagnostics`（設定程式的匯出狀態）附在 `shell.input_method_stats`。不記按鍵、文字或欄位內容。主執行緒停頓（#391）：按鍵（`handle`）、選單、選單動作、`activateServer`／`deactivateServer`、`commitComposition`、引擎冷啟動的重送計時器與安全輸入檢查在主執行緒上做了 0.3 秒以上時，記在 `main_thread_stalls`（次數、最長幾毫秒、各來源次數、最近一次的時間與來源；來源只是這幾個固定名稱）；主執行緒卡住時系統把按鍵原樣交給 App、組字從 App 消失。只量得到這幾個入口裡的停頓，卡住的那段結束後才記得到。
 - 每個 InputMethodKit controller 有獨立 session，失焦／切換輸入法提交組字並關閉連線。維持 InputMethodKit 的預設滑鼠行為，點到組字區外時提交。
 - 引擎第一次輸入時自動啟動，所有連線結束後閒置約 300 秒退出（神經模型重新載入約數秒，期間以統計引擎服務）。IPC 每次交易上限 1 秒，訊框上限 1 MiB。
-- 前文：提交後下一段組字前，以 `selectedRange`／`attributedSubstring` 核對游標（無選取）前正是剛提交的文字，才請引擎採用；讀到的文字只比對、不送出。`ZUIN_DOCUMENT_CONTEXT=0` 讓外殼完全不追蹤，使用者設定用 `0c-update set document-context off`。
+- 前文：提交後下一段組字前，以 `selectedRange`／`attributedSubstring` 核對游標（無選取）前正是剛提交的文字，才請引擎採用；讀到的文字只比對、不送出。例外是倉頡打開 `guess-ahead` 時：每次開始打碼都把游標前連續的漢字（最多 16 個）交給本機的引擎排序，只留在記憶體。App 不給讀，或讀到的還沒跟上（半秒內）時，改用自己剛送出的字，按了方向鍵、快捷鍵、Enter、滑鼠或換輸入框就不再用。`ZUIN_DOCUMENT_CONTEXT=0` 讓外殼完全不追蹤，使用者設定用 `0c-update set document-context off`。
 - 引擎斷線時，保留已顯示的組字為一般文字並放行當前按鍵；下一鍵開新 session。第一版沒有 Fcitx5 的組字重播，避免對回應遺失的提交自動重試。
 
 | 內容 | 路徑 |
@@ -160,7 +160,7 @@ make test-zigen                                # 輸入規則、輸入來源、�
 - 改得動時先看是不是正在用這一種，是就先換成 ABC，再停用那個模式，其他的留著。只剩一種時停用模式沒有作用，要停用父項。
 - 移除後再加入，每一種照樣問一次「允許」，不必重啟選單程式就會出現。全部移除過的話，允許父項時最後移除的那一種會跟著回來：加入的就是它時只問一次，加入別種時問兩次，而且清單裡會多出它。
 
-`Tests/Zigen/desktop.swift` 是真機探針，在測試帳號登入的桌面執行：兩套都裝好時檢查三種輸入法各自打得出字與互相切換；只剩一套時在後面加上要驗的模式，例如 `desktop 報告.txt Cangjie Quick`。
+`Tests/Zigen/desktop.swift` 是真機探針，在測試帳號登入的桌面執行：兩套都裝好時檢查三種輸入法各自打得出字與互相切換；只剩一套時在後面加上要驗的模式，例如 `desktop 報告.txt Cangjie Quick`。加上 `Ahead` 會測倉頡打到一半先猜字，加上 `Settings` 會測設定程式打得開、改了會生效，都只需要靈犀倉頡。
 
 ## 驗證
 

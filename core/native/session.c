@@ -38,6 +38,7 @@ void zc_close_menu(zc_session *s) {
     } else free_items(s->menu,s->options);
     s->split=0;
     s->passive_menu=false;
+    memset(&s->ahead,0,sizeof(s->ahead));
     s->options = s->highlight = 0;
     s->menu_kind = NORMAL_MENU;
 }
@@ -1463,7 +1464,7 @@ static bool render(zc_session *s, zc_snapshot *out) {
         size_t size=s->opt.candidate_page_size;
         out->pages=(s->options+size-1)/size;
         out->page=s->highlight/size;
-        out->highlight=out->auto_listed || zc_table_waiting(s) ? -1 : (int)(s->highlight%size);
+        out->highlight=out->auto_listed || zc_table_waiting(s) || s->ahead.unselected ? -1 : (int)(s->highlight%size);
         out->first_id=out->page*size;
         // 打碼時列出的字：選字鍵設成字母也選不到（字母是字根），標真的能按的數字。
         const char *keys=s->passive_menu && s->opt.kind!=ZC_KIND_ZHUYIN && !s->opt.table ? "1234567890" : s->keys;
@@ -1472,7 +1473,8 @@ static bool render(zc_session *s, zc_snapshot *out) {
             if (s->menu_kind!=ENGLISH_MENU)
                 out->keys[out->count]=s->passive_menu && s->opt.table ? zc_table_label(s,j,out->count) : keys[out->count];
             out->notes[out->count]=s->menu[j].physical ? "原始按鍵" :
-                s->menu[j].custom ? "我的詞彙" : s->menu[j].note;
+                s->menu[j].custom ? "我的詞彙" :
+                s->suggestion && s->ahead.count && j==s->ahead.at ? NULL : s->menu[j].note; // Tab 這時收下補全
             out->labels[out->count]=label(s,s->menu[j]);
             out->ids[out->count]=palette(s) ? s->menu[j].id : j;
             out->items[out->count++] = s->menu[j].display ? s->menu[j].display : s->menu[j].word;
@@ -4357,6 +4359,7 @@ bool zc_handle(zc_session *s, zc_request r, zc_snapshot *out) {
     if (!zc_reserve(s,s->n+16+extra*4+s->py_n+s->run_count+strlen(*s->accepted ? s->accepted : s->latin))) return false;
     s->privacy = r.private_input || (composing(s) && s->privacy);
     if (r.digit_known && !composing(s)) s->digit_left=r.digit_before;
+    if (r.action==ZC_KEY && !composing(s)) zc_cangjie_left(s,r.left);
     bool private_input=s->privacy; // commit 會重設組字狀態
     if (r.private_input || (r.action==ZC_PAUSE && r.on)) {
         zc_clear_document(s);

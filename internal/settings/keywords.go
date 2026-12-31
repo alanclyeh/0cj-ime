@@ -68,6 +68,8 @@ func keywords(key string) []string {
 		return []string{"空白", "間距", "排版", "盤古"}
 	case "zhuyin-error-hint":
 		return []string{"嗶聲", "音效", "錯誤", "聲音"}
+	case "guess-ahead":
+		return []string{"預測", "聯想", "補完", "倉頡"}
 	case "shift-tap-ms":
 		return []string{"中英切換", "延遲", "靈敏度", "誤觸"}
 	case "personal-learning":

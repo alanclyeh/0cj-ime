@@ -223,6 +223,26 @@ precondition(!nearButtons[1].title.contains("近音"), "exact candidates must ha
 selected = nil
 nearButtons[0].performClick(nil)
 precondition(selected == 3, "near-reading click must send the engine ID")
+// 倉頡先猜字：把握夠高的第一個猜字旁邊標 Tab。只有猜字時 highlight 是 -1，沒有一列反白。
+for (highlight, columns) in [(0, 1), (-1, 1), (-1, 4)] {
+    let json = #"{"handled":true,"cursor":{"utf16":1},"mode":"zhuyin","candidates":{"items":[{"id":0,"text":"木","key":"1"},{"id":1,"text":"麵","note":"Tab","key":"2"},{"id":2,"text":"本","key":"3"},{"id":3,"text":"來","key":"4"}],"page":0,"pages":1,"highlight":\#(highlight),"columns":\#(columns)}}"#
+    panel.show(try JSONDecoder().decode(Snapshot.self, from: Data(json.utf8)), at: NSRect(x: bounds.minX + 40, y: bounds.minY + 40, width: 1, height: 20))
+    panel.contentView!.layoutSubtreeIfNeeded()
+    let rows = descendants(panel.contentView!, of: NSButton.self)
+    let shown = rows.map { $0.attributedTitle.string }
+    precondition(shown == ["1  木", "2  麵  Tab", "3  本", "4  來"], "only the confident guess shows Tab: \(shown)")
+    for (i, row) in rows.enumerated() {
+        row.effectiveAppearance.performAsCurrentDrawingAppearance {
+            precondition(row.layer?.backgroundColor == (i == highlight ? NSColor.selectedContentBackgroundColor.cgColor : nil), "row \(i) highlight, expected \(highlight)")
+        }
+    }
+    if CommandLine.arguments.count > 1, let view = panel.contentView, let bitmap = view.bitmapImageRepForCachingDisplay(in: view.bounds) {
+        view.cacheDisplay(in: view.bounds, to: bitmap)
+        if let png = bitmap.representation(using: .png, properties: [:]) {
+            try png.write(to: URL(fileURLWithPath: CommandLine.arguments[1]).appendingPathComponent("guess-ahead-\(highlight)-\(columns).png"))
+        }
+    }
+}
 // 標籤分欄靠右、整列可點，不影響舊引擎 payload、未知值或近音提示。
 let labeled = try JSONDecoder().decode(Snapshot.self, from: Data(#"{"handled":true,"cursor":{"utf16":1},"mode":"zhuyin","candidates":{"items":[{"id":20,"text":"景","label":"common"},{"id":21,"text":"井","label":"related"},{"id":22,"text":"丼","label":"personal"},{"id":23,"text":"警","label":"future"},{"id":24,"text":"頸","label":"personal","note":"近音 ㄐㄧㄥˇ"}],"page":0,"pages":1,"highlight":2}}"#.utf8))
 for appearanceName in [NSAppearance.Name.aqua, .darkAqua] {

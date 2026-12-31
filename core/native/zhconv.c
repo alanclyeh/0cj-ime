@@ -100,3 +100,17 @@ char *zc_tw2s(const char *text, const uint32_t *pins, size_t count) {
     free(r);
     return out;
 }
+
+bool zc_next_traditional(size_t *row, const char *simplified, char out[5]) {
+    dictionary d=DICT(TSCharacters);
+    const char *p=simplified;
+    uint32_t c;
+    if (!zc_next_scalar(&p,p+strlen(p),&c)) return false;
+    while (*row<d.count) {
+        const mapping *m=d.rows+(*row)++;
+        if (m->length!=1 || units[m->offset]!=c || m->first==c) continue;
+        *put_scalar(out,m->first)=0;
+        return true;
+    }
+    return false;
+}

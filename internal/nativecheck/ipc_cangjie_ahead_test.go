@@ -1,0 +1,476 @@
+//go:build (nativecheck || nativegolden) && (linux || darwin || windows)
+
+package nativecheck
+
+import (
+	"math/rand/v2"
+	"path/filepath"
+	"reflect"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/0c-biggo/0c-ime/core/inputstyle"
+	"github.com/0c-biggo/0c-ime/core/lexicon"
+	"github.com/0c-biggo/0c-ime/core/lm"
+	"github.com/0c-biggo/0c-ime/core/proto"
+	"github.com/0c-biggo/0c-ime/internal/zigen"
+)
+
+// d「木」有對應的字，後面有四個更長的字，其中「麥」有兩個碼。猜錯碼的字另有「杳」（da 打錯成 dq）。
+// e 沒有對應的字，「法」佔 0.7 以下，「水」開頭的其他字分掉其餘。h 只有一個更長的字。y 有符號碼。
+var aheadCodes = map[rune][]string{
+	'木': {"d"}, '麵': {"dabc"}, '杏': {"dr"}, '林': {"dd"}, '麥': {"db", "dbbb"}, '禾': {"hd"},
+	'法': {"egi"}, '江': {"em"}, '河': {"emnr"}, '湖': {"ejrb"}, '日': {"a"}, '旦': {"am"},
+	'謝': {"yrhhi"}, '言': {"yrr"}, '★': {"yyyab"}, '〡': {"yyyac"}, '。': {"zxab"}, '※': {"dx"},
+	'早': {"aj"}, '晶': {"aaa"}, '牛': {"hq"},
+	// vb 有對應的字、更長的字和差一碼的字，「呢」兩種都是。vn 只有更長的字，也沒有差一碼的字。
+	'吧': {"vb"}, '呢': {"vbk"}, '嗎': {"vbkk"}, '啊': {"vc"}, '齉': {"xnhhh"},
+	'肉': {"obo"},
+}
+
+var aheadProbs = map[string]float64{
+	"木": 4e-3, "麵": 1e-3, "杏": 5e-4, "林": 3e-3, "麥": 2e-3, "禾": 1e-3, "法": 6e-3, "江": 2e-3, "河": 1.5e-3, "湖": 5e-4,
+	"日": 1e-3, "旦": 1e-4, "早": 9e-3, "晶": 1e-4, "謝": 1e-3, "言": 1e-4, "★": 1e-1, "〡": 1e-1, "。": 1e-1, "※": 1e-1, "牛": 1e-3, "吧": 1e-4, "呢": 1e-3, "嗎": 2e-4, "啊": 5e-3, "齉": 1e-5, "肉": 1e-3,
+}
+
+func aheadSession(t *testing.T, preset, kind string, flags int, style ...int) *sessionBox {
+	t.Helper()
+	return aheadSessionWith(t, preset, kind, flags, nil, style...)
+}
+
+// phrases 是語言模型另外有的詞，給中文補全用。
+func aheadSessionWith(t *testing.T, preset, kind string, flags int, phrases map[string]float64, style ...int) *sessionBox {
+	t.Helper()
+	sys := lm.NewMem()
+	var words []lexicon.Entry
+	for w, p := range aheadProbs {
+		words = append(words, lexicon.Entry{Surface: w})
+		sys.SetUni(w, p)
+	}
+	sys.SetBi("肉", "麵", .5)
+	for w, p := range phrases {
+		sys.SetUni(w, p)
+	}
+	lex, err := lexicon.Build(zigen.Chars(words, aheadCodes, nil, func(w string) float64 { return aheadProbs[w] }))
+	if err != nil {
+		t.Fatal(err)
+	}
+	model, err := lm.BuildCompact(sys.Entries())
+	if err != nil {
+		t.Fatal(err)
+	}
+	quick, err := lexicon.Build(zigen.Entries(words, map[rune][]string{'麵': {"dc"}, '林': {"dd"}}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	empty, err := lexicon.Build(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, manifest := writeFixture(t, empty, model)
+	dataJSON(t, data, manifest)
+	if err := zigen.Write(filepath.Join(data, zigen.Dir), map[string]*lexicon.Compact{"quick.bin": quick, "cangjie.bin": lex}); err != nil {
+		t.Fatal(err)
+	}
+	p, ok := inputstyle.Get(preset)
+	if !ok {
+		t.Fatalf("沒有操作習慣 %s", preset)
+	}
+	bits := styleBits(p.Behavior, flags)
+	for _, b := range style {
+		bits |= b
+	}
+	e := connectEngine(t, startStyledIPC(t, data, flags, filepath.Join(t.TempDir(), "user.json"), p, bits))
+	return &sessionBox{engine: e, id: e.openKind(kind).Session}
+}
+
+// 目前候選的每一頁。
+func (s *sessionBox) allPages() []proto.CandidateItem {
+	s.engine.Helper()
+	if s.last.Candidates == nil {
+		return nil
+	}
+	items := slices.Clone(s.last.Candidates.Items)
+	for range s.last.Candidates.Pages - 1 {
+		snap := s.key("PageDown")
+		if snap.Candidates == nil {
+			s.engine.Fatal("翻頁後候選不見了")
+		}
+		items = append(items, snap.Candidates.Items...)
+	}
+	return items
+}
+
+func (s *sessionBox) clearCode() {
+	s.engine.Helper()
+	for range 3 {
+		if !s.composing() {
+			return
+		}
+		s.key(proto.KeyEscape)
+	}
+	if s.composing() {
+		s.engine.Fatal("按 Esc 清不掉組字")
+	}
+}
+
+func (s *sessionBox) confirmCode(code, want string) {
+	s.engine.Helper()
+	s.typeKeys(code)
+	s.wantCommit(" ", want)
+	s.confirm()
+}
+
+// 猜測後面的字根碼由 TestCangjieGuessesWrongCode 核對，這裡只看是哪一種。
+func aheadNote(note string) string {
+	kind, _, _ := strings.Cut(note, " ")
+	return kind
+}
+
+// 打完 code 後的候選與附註（字|附註），以及反白的位置，沒有候選時是 -2。
+func (s *sessionBox) wantAhead(code string, highlight int, want ...string) {
+	s.engine.Helper()
+	snap := s.typeKeys(code)
+	var got []string
+	at := -2
+	if snap.Candidates != nil {
+		at = snap.Candidates.Highlight
+		for _, it := range s.allPages() {
+			got = append(got, it.Text+"|"+aheadNote(it.Note))
+		}
+	}
+	if !slices.Equal(got, want) || len(want) > 0 && at != highlight || snap.Commit != "" || snap.Bell {
+		s.engine.Errorf("%s 的候選 %q、反白 %d、送出 %q，應為 %q、反白 %d", code, got, at, snap.Commit, want, highlight)
+	}
+}
+
+func (s *sessionBox) afterBeef() {
+	s.engine.Helper()
+	s.send(proto.Request{Type: proto.Context, ContextEnabled: true})
+	s.confirmCode("hq", "牛")
+	s.confirmCode("obo", "肉")
+}
+
+func TestCangjieAheadLists(t *testing.T) {
+	for _, preset := range quickPresets {
+		t.Run(preset, func(t *testing.T) {
+			s := aheadSession(t, preset, "cangjie", ipcGuessAhead)
+			// 對應的字在前，最多三個，照字頻排。同一個字只列一次，符號（※）不列。第一碼不猜錯碼。
+			s.wantAhead("d", 0, "木|", "林|", "麥|", "麵|")
+			s.clearCode()
+			// 猜錯碼的字接在猜字後面，已經猜過的不重複。da 沒有對應的字，只列猜字。
+			s.wantAhead("eg", -1, "法|Tab")
+			s.clearCode()
+			s.wantAhead("em", 0, "江|", "河|", "旦|猜測")
+			s.clearCode()
+			s.wantAhead("yrr", 0, "言|")
+			s.clearCode()
+			s.wantAhead("vb", 0, "吧|", "呢|Tab", "嗎|", "啊|猜測", "麥|猜測")
+			s.clearCode()
+			s.wantAhead("db", 0, "麥|", "※|猜測", "木|猜測", "林|猜測", "杏|猜測", "吧|猜測")
+			s.clearCode()
+			s.wantAhead("da", -1, "麵|Tab")
+			s.clearCode()
+			// 對應的字與更長的碼是同一個字時，只算對應的字。
+			s.wantAhead("dbb", -1, "麥|Tab")
+			s.clearCode()
+			// 9000/10200 超過七成。
+			s.wantAhead("a", 0, "日|", "早|Tab", "旦|", "晶|")
+			s.clearCode()
+			// 沒有對應的字：法 6/10，沒超過七成，不標示，也不反白。湖是第四個，不列。
+			s.wantAhead("e", -1, "法|", "江|", "河|")
+			s.clearCode()
+			// z 與 yyy 開頭是符號，不猜，也不算進把握：1000/1100。
+			s.wantAhead("y", -1, "謝|Tab", "言|")
+			s.clearCode()
+			s.wantAhead("yy", -2)
+			s.clearCode()
+			s.wantAhead("z", -2)
+			s.clearCode()
+			// 滿五碼不猜。
+			s.wantAhead("yrhh", -1, "謝|Tab")
+			s.clearCode()
+			s.wantAhead("yrhhi", 0, "謝|")
+		})
+	}
+}
+
+func TestCangjieAheadFollowsContext(t *testing.T) {
+	s := aheadSession(t, "0c", "cangjie", ipcGuessAhead)
+	s.afterBeef()
+	s.wantAhead("d", 0, "木|", "麵|Tab", "林|", "麥|")
+	s.wantCommit("Tab", "麵")
+	if s.last.Notices != nil {
+		t.Errorf("收下猜字後提示 %q", s.last.Notices)
+	}
+	// 換句後照字頻。
+	s.send(proto.Request{Type: proto.Context, On: true, ContextID: s.last.ContextID})
+	s.confirmCode("zxab", "。")
+	s.wantAhead("d", 0, "木|", "林|", "麥|", "麵|")
+}
+
+// 有對應的字時，除了 Tab 與編號，其他按鍵和關閉時相同。
+func TestCangjieAheadKeysWithWord(t *testing.T) {
+	s := aheadSession(t, "0c", "cangjie", ipcGuessAhead)
+	for _, c := range []struct{ key, want string }{
+		{" ", "木"}, {proto.KeyEnter, "木"}, {",", "木，"}, {"1", "木"}, {"2", "林"}, {"KP4", "麵"}, {"Tab", "林"},
+	} {
+		s.typeKeys("d")
+		s.wantCommit(c.key, c.want)
+	}
+	s.typeKeys("d")
+	s.press("Down")
+	s.wantCommit(" ", "林")
+	// 反白移走後 Tab 還是收下第一個猜字。
+	s.typeKeys("d")
+	s.press("Down", "Down")
+	s.wantCommit("Tab", "林")
+	s.typeKeys("d")
+	s.send(proto.Request{Type: proto.Select, Index: 2})
+	if s.last.Commit != "麥" || s.composing() {
+		t.Errorf("滑鼠選猜字送出 %q", s.last.Commit)
+	}
+	s.typeKeys("d")
+	if snap := s.send(proto.Request{Type: proto.Toggle}); snap.Commit != "木" {
+		t.Errorf("切換英文送出 %q", snap.Commit)
+	}
+	s.send(proto.Request{Type: proto.Toggle})
+	// 退格回到上一碼的清單，Esc 清掉。
+	s.wantAhead("da", -1, "麵|Tab")
+	s.press(proto.KeyBackspace)
+	if got := itemTexts(s.last); !slices.Equal(got, []string{"木", "林", "麥", "麵"}) || s.last.Candidates.Highlight != 0 {
+		t.Errorf("退格後的候選 %q", got)
+	}
+	s.press(proto.KeyEscape)
+	if s.composing() || s.last.Candidates != nil {
+		t.Error("Esc 沒有清掉")
+	}
+	// 打完整個碼照舊。
+	s.typeKeys("dabc")
+	s.wantCommit(" ", "麵")
+	// 有對應的字、沒有猜字時 Tab 不動。
+	before := s.typeKeys("dr").Text()
+	if snap := s.key("Tab"); snap.Commit != "" || snap.Text() != before || snap.Bell {
+		t.Errorf("沒有猜字時 Tab：%+v", snap)
+	}
+}
+
+// 只有猜字時，空白、Enter、標點、切換英文照「碼沒有字」的規則。
+func TestCangjieAheadKeysWithoutWord(t *testing.T) {
+	s := aheadSession(t, "0c", "cangjie", ipcGuessAhead)
+	off := aheadSession(t, "0c", "cangjie", 0)
+	s.typeKeys("em")
+	s.press(proto.KeyEscape)
+	// 空白只列猜錯碼的字，後續和關閉時相同。退格後猜字再出現。
+	for _, code := range []string{"da", "yr"} {
+		s.typeKeys(code)
+		off.typeKeys(code)
+		a, b := s.key(" "), off.key(" ")
+		if a.Commit != "" || !slices.Equal(itemTexts(a), itemTexts(b)) || a.Candidates == nil || a.Candidates.Highlight != 0 || aheadNote(a.Candidates.Items[0].Note) != "猜測" {
+			t.Errorf("%s 按空白：%+v，關閉時 %+v", code, a.Candidates, b.Candidates)
+		}
+		if snap := s.key("Tab"); snap.Commit != "" || snap.Candidates == nil {
+			t.Errorf("列出猜錯碼的字後 Tab：%+v", snap)
+		}
+		s.wantCommit(" ", itemTexts(b)[0])
+		off.press(proto.KeyEscape)
+	}
+	s.typeKeys("em")
+	s.press(proto.KeyBackspace)
+	s.press(" ")
+	s.press(proto.KeyEscape)
+	// 猜不到時響鈴，猜字還在。
+	s.typeKeys("xn")
+	if snap := s.key(" "); !snap.Bell || snap.Commit != "" || !slices.Equal(itemTexts(snap), []string{"齉"}) || snap.Candidates.Highlight != -1 {
+		t.Errorf("猜不到錯碼時：%+v %+v", snap, snap.Candidates)
+	}
+	s.press(proto.KeyEscape)
+	for _, k := range []string{",", "Delete", "PageDown", "PageUp", "BackTab"} {
+		s.typeKeys("e")
+		if snap := s.key(k); snap.Commit != "" || snap.Text() != "水" || !snap.Handled || snap.Candidates.Highlight != -1 {
+			t.Errorf("按 %q：%+v %+v", k, snap, snap.Candidates)
+		}
+		s.press(proto.KeyEscape)
+	}
+	s.typeKeys("e")
+	s.wantCommit(proto.KeyEnter, "e")
+	s.typeKeys("e")
+	if snap := s.send(proto.Request{Type: proto.Toggle}); snap.Commit != "e" {
+		t.Errorf("切換英文送出 %q", snap.Commit)
+	}
+	s.send(proto.Request{Type: proto.Toggle})
+	for _, c := range []struct{ key, want string }{{"Tab", "法"}, {"1", "法"}, {"3", "河"}, {"KP2", "江"}} {
+		s.typeKeys("e")
+		s.wantCommit(c.key, c.want)
+	}
+	// 方向鍵移到猜字後，空白與 Enter 送出，標點與切換英文仍照沒有字的規則。
+	for _, c := range []struct {
+		move []string
+		key  string
+		want string
+	}{
+		{[]string{"Down"}, " ", "法"}, {[]string{"Down", "Down"}, proto.KeyEnter, "江"}, {[]string{"Up"}, " ", "河"},
+		{[]string{"End"}, " ", "河"}, {[]string{"Home"}, " ", "法"}, {[]string{"Down", "Down"}, "Tab", "法"},
+	} {
+		s.typeKeys("e")
+		s.press(c.move...)
+		if s.last.Commit != "" || s.last.Candidates.Highlight < 0 {
+			t.Errorf("按 %q 後 %+v", c.move, s.last.Candidates)
+		}
+		s.wantCommit(c.key, c.want)
+	}
+	s.typeKeys("e")
+	s.press("Down")
+	if snap := s.key(","); snap.Commit != "" || !snap.Bell {
+		t.Errorf("移到猜字後按標點：%+v", snap)
+	}
+	// 接著打字根時重新列，不留反白。
+	if snap := s.key("m"); snap.Candidates.Highlight != 0 || itemTexts(snap)[0] != "江" {
+		t.Errorf("接著打 m：%+v", snap.Candidates)
+	}
+	s.press(proto.KeyBackspace)
+	if s.last.Candidates.Highlight != -1 {
+		t.Errorf("退格後反白 %d", s.last.Candidates.Highlight)
+	}
+	s.press(proto.KeyEscape)
+	if s.composing() {
+		t.Error("Esc 沒有清掉")
+	}
+}
+
+// 含 * 的碼與速成都和關閉時相同。
+func TestCangjieAheadLeavesWildcardAndQuick(t *testing.T) {
+	same := func(kind, lead string, keys ...string) {
+		t.Helper()
+		on, off := aheadSession(t, "0c", kind, ipcGuessAhead), aheadSession(t, "0c", kind, 0)
+		on.typeKeys(lead)
+		off.typeKeys(lead)
+		for _, k := range keys {
+			a, b := on.key(k), off.key(k)
+			a.Revision, b.Revision = 0, 0
+			if !reflect.DeepEqual(a, b) {
+				t.Fatalf("%s %s 按 %q：%+v %+v，關閉時 %+v %+v", kind, lead, k, a, a.Candidates, b, b.Candidates)
+			}
+		}
+	}
+	same("cangjie", "d", "*", "Tab", "c", "Tab", proto.KeyBackspace, "Down", " ")
+	same("quick", "", "d", "d", "Tab", "d", "c", "Down", " ", proto.KeyEnter)
+}
+
+// 顯示中文補全提示時 Tab 收下補全，先猜的字不標 Tab，仍可用數字選。沒有提示時 Tab 收下第一個猜字。
+func TestCangjieAheadYieldsTabToCompletion(t *testing.T) {
+	s := aheadSessionWith(t, "0c", "cangjie", ipcGuessAhead, map[string]float64{"日子": .05})
+	s.wantAhead("a", 0, "日|", "早|", "旦|", "晶|")
+	if s.last.Suggestion != "日子" {
+		t.Fatalf("補全提示 %q", s.last.Suggestion)
+	}
+	s.wantCommit("Tab", "日子")
+	s.typeKeys("a")
+	s.wantCommit("2", "早")
+	s.typeKeys("a")
+	if snap := s.key("Down"); snap.Suggestion != "" || snap.Candidates.Items[1].Note != "Tab" {
+		t.Errorf("移到猜字後 %q %+v", snap.Suggestion, snap.Candidates)
+	}
+	s.wantCommit("Tab", "早")
+	s.typeKeys("e")
+	if s.last.Suggestion != "" {
+		t.Errorf("只有猜字時不該有補全 %q", s.last.Suggestion)
+	}
+	s.wantCommit("Tab", "法")
+}
+
+func TestCangjieAheadSurvivesRandomKeys(t *testing.T) {
+	keys := []string{"d", "a", "b", "e", "m", "y", "h", "*", " ", "1", "2", "3", ",", "Tab", "Tab", "PageDown", "Down", "Up", "Left", "Right", "Home", "End",
+		proto.KeyBackspace, proto.KeyEscape, proto.KeyEnter}
+	for i, preset := range quickPresets {
+		s := aheadSession(t, preset, "cangjie", ipcGuessAhead)
+		r := rand.New(rand.NewPCG(3, uint64(i)))
+		for range 3000 {
+			switch x := r.IntN(100); {
+			case x < 95:
+				s.key(keys[r.IntN(len(keys))])
+			case x < 99:
+				s.send(proto.Request{Type: proto.Select, Index: r.IntN(4)})
+			default:
+				s.send(proto.Request{Type: proto.Toggle})
+			}
+		}
+		s.send(proto.Request{Type: proto.Cancel})
+		s.send(proto.Request{Type: proto.Mode})
+		s.typeKeys("d")
+		s.wantCommit(" ", "木")
+	}
+}
+
+// 第一鍵帶 left 打完 code，之後用 cancel 取消。
+func (s *sessionBox) withLeft(left, code, cancel string) []string {
+	s.engine.Helper()
+	var got []string
+	for i := range code {
+		r := proto.Request{Type: proto.Key, Key: code[i : i+1]}
+		if i == 0 {
+			r.Left = &left
+		}
+		s.send(r)
+	}
+	if s.last.Candidates != nil {
+		for _, it := range s.last.Candidates.Items {
+			got = append(got, it.Text+"|"+it.Note)
+		}
+	}
+	for range code {
+		s.press(cancel)
+		if cancel == proto.KeyEscape {
+			break
+		}
+	}
+	return got
+}
+
+// 外殼每次開始組字都帶游標前的文字，取消幾次結果都相同。
+func TestCangjieAheadLeft(t *testing.T) {
+	s := aheadSession(t, "0c", "cangjie", ipcGuessAhead)
+	s.send(proto.Request{Type: proto.Context, ContextEnabled: true})
+	beef, none := []string{"木|", "麵|Tab", "林|", "麥|"}, []string{"木|", "林|", "麥|", "麵|"}
+	long := strings.Repeat("牛", 20)
+	for range 3 {
+		for _, c := range []struct {
+			left string
+			want []string
+		}{{"牛肉", beef}, {"", none}, {long + "肉", beef}, {"吃，牛肉", beef}, {"肉，", none}, {"肉 a", none}, {"牛肉", beef}} {
+			for _, cancel := range []string{proto.KeyEscape, proto.KeyBackspace} {
+				if got := s.withLeft(c.left, "d", cancel); !slices.Equal(got, c.want) {
+					t.Errorf("前文 %q、%s 取消：%q，應為 %q", c.left, cancel, got, c.want)
+				}
+			}
+		}
+	}
+	// 閒置時的 Esc 會清掉引擎記的前文，下一次照樣帶。
+	s.press(proto.KeyEscape)
+	if got := s.withLeft("牛肉", "d", proto.KeyEscape); !slices.Equal(got, beef) {
+		t.Errorf("多按一次 Esc 後 %q", got)
+	}
+	// 組字中不換前文，私密輸入不用前文，關掉依前文選字或先猜字也不用。
+	empty, meat := "", "肉"
+	s.send(proto.Request{Type: proto.Key, Key: "d", Left: &empty})
+	s.press(proto.KeyBackspace)
+	s.send(proto.Request{Type: proto.Key, Key: "h", Left: &empty})
+	s.send(proto.Request{Type: proto.Key, Key: "q", Left: &meat})
+	s.press(proto.KeyEscape)
+	s.send(proto.Request{Type: proto.Key, Key: "d", Left: &meat, Private: true})
+	if got := itemTexts(s.last); got[1] != "林" {
+		t.Errorf("私密輸入用了前文：%q", got)
+	}
+	noContext := aheadSession(t, "0c", "cangjie", ipcGuessAhead, ipcDocumentContextOff)
+	noContext.send(proto.Request{Type: proto.Context, ContextEnabled: true})
+	if got := noContext.withLeft("牛肉", "d", proto.KeyEscape); !slices.Equal(got, none) {
+		t.Errorf("關掉依前文選字仍用了前文：%q", got)
+	}
+	off := aheadSession(t, "0c", "cangjie", 0)
+	off.send(proto.Request{Type: proto.Context, ContextEnabled: true})
+	off.confirmCode("obo", "肉")
+	if got := off.withLeft("", "d*", proto.KeyEscape); got[0] != "麵|" {
+		t.Errorf("關閉時不該理會外殼帶的前文：%q", got)
+	}
+}

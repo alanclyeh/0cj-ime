@@ -1,4 +1,4 @@
-"""起三個私有引擎跑 main.swift：正式、缺字根詞庫（之後換成正式）、不認得 kind 的舊引擎。
+"""起四個私有引擎跑 main.swift：正式、打開 guess-ahead、缺字根詞庫（之後換成正式）、不認得 kind 的舊引擎。
 
 用法：run.py <0c-server> <資料包> <測試程式>；資料包用 scripts/native_toy.go 產生的。
 """
@@ -54,11 +54,12 @@ with tempfile.TemporaryDirectory(prefix="zigen-", dir="/private/tmp") as tempora
     shutil.rmtree(missing / "zigen")
     engines = []
 
-    def start(name, pack):
+    def start(name, pack, ahead=False):
         home = root / name
         home.mkdir(exist_ok=True)
         (home / "settings.json").write_text(json.dumps({"schema": 1, "selection": "statistical", "punctuation": False,
-            "english_autocomplete": False, "mixed_input": False, "mode_memory": "native", "start_mode": "zhuyin", "toggle_key": "right"}))
+            "english_autocomplete": False, "mixed_input": False, "mode_memory": "native", "start_mode": "zhuyin", "toggle_key": "right",
+            "guess_ahead": ahead}))
         path = home / "engine.sock"
         log = (home / "log").open("a")
         process = subprocess.Popen([sys.argv[1], "-socket", str(path), "-data", str(pack), "-user", str(home / "user.json")],
@@ -86,13 +87,14 @@ with tempfile.TemporaryDirectory(prefix="zigen-", dir="/private/tmp") as tempora
     test = None
     try:
         start("full", data)
+        start("ahead", data, True)
         old = root / "old.sock"
         listener = socket.socket(socket.AF_UNIX)
         listener.bind(str(old))
         listener.listen()
         threading.Thread(target=accept, args=(listener, str(root / "full/engine.sock")), daemon=True).start()
         begin, swap = root / "begin", root / "swap"
-        test = subprocess.Popen([sys.argv[3], str(root / "full/engine.sock"), str(root / "later/engine.sock"), str(old), str(begin), str(swap)])
+        test = subprocess.Popen([sys.argv[3], str(root / "full/engine.sock"), str(root / "later/engine.sock"), str(old), str(begin), str(swap), str(root / "ahead/engine.sock")])
         later, deadline = None, time.monotonic() + 60
         while test.poll() is None:
             if time.monotonic() > deadline:

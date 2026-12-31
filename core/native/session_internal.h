@@ -61,7 +61,7 @@ typedef struct {
 
 enum { FACES, KAOMOJI, FIRST_SYMBOL };
 
-enum { ZC_PREDICTIONS=8, ZC_CONTEXT_WORD=8 };
+enum { ZC_PREDICTIONS=8, ZC_CONTEXT_WORD=8, ZC_AHEAD_LEFT=8 }; // zc_lm_weigh 只看八個字
 typedef struct {
     char word[4*ZC_CONTEXT_WORD+1];
     char text[4*ZC_SEQ_CONTEXT+1]; // 神經選字與字根猜字看的前文，可含標點
@@ -168,6 +168,9 @@ struct zc_session {
     bool root_quick; // 列出的是行列的簡碼
     zc_syllable root_recalled; // 用 * 查到的字的碼，字送出後提示
     bool passive_menu; // 收字後自動列出的候選，只接數字與翻頁鍵，其他鍵照常打字
+    struct { size_t at, count; bool unselected; } ahead; // 倉頡先猜的字在 menu 的範圍。unselected 是只有猜字、還沒用方向鍵選
+    char ahead_left[4*ZC_AHEAD_LEFT+1]; // 外殼在開始組字時讀到的前文，ahead_known 為 false 時用 confirmed
+    bool ahead_known;
     size_t split; // 多字詞後接單字清單的起點
     bool before;
     unsigned display_columns;
@@ -222,6 +225,7 @@ void zc_document_tail(zc_session *s, zc_document *out);
 void zc_offer_document(zc_session *s, zc_document next);
 void zc_join_document(zc_session *s);
 void zc_leave_document(zc_session *s);
+void zc_cangjie_left(zc_session *s, const char *text);
 bool zc_output(zc_session *s, bool punctuate, zc_document *next);
 bool zc_space_commit(zc_session *s);
 bool zc_resolve_segment(zc_session *s, segment g, bool for_output, zc_syllable *out);

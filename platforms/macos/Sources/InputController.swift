@@ -29,6 +29,13 @@ final class LingxiInputController: IMKInputController {
     // 最近一次提交的代號與文字：每段組字前確認游標仍緊接其後，才請引擎以它作為前文。確認過的代號是 0，組字清掉之後
     // 還要再確認：點到別處、刪字時 App 不一定通知輸入法。
     private var pendingContext: (id: UInt64, text: String)?
+    // 倉頡打到一半先猜字的前文（CaretText.swift）。
+    private var left = LeftText()
+    /// 距離上一次按下滑鼠幾秒。沒在組字時點到別處，IMKit 不通知輸入法。測試換成固定值。
+    static var lastClick: () -> TimeInterval = {
+        [CGEventType.leftMouseDown, .rightMouseDown, .otherMouseDown]
+            .map { CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: $0) }.min()!
+    }
     private let replacement = NSRange(location: NSNotFound, length: 0)
     // 引擎冷啟動期間暫存的請求（含原始字元，引擎不處理時補送給 App），連上後依序重送。
     private let queued = RequestQueue()
@@ -173,6 +180,7 @@ final class LingxiInputController: IMKInputController {
             if send(Request(type: "key", key: ctrl), to: client, characters: KeyMapping.ctrlPunctText[ctrl]) { return true }
             if !flushQueuedEnglish(to: client) { commitNow(client) }
             forgetDigit(client)
+            left.forget()
             return false
         }
         guard let key = KeyMapping.key(code: event.keyCode, characters: event.characters,
@@ -180,13 +188,16 @@ final class LingxiInputController: IMKInputController {
                                        styleShiftSpace: session.styleShiftSpace, capsLower: session.styleCapsLower) else {
             if !flushQueuedEnglish(to: client) { commitNow(client) }
             forgetDigit(client) // ⌘V 等快捷鍵之後游標前不一定還是數字（#337）
+            left.forget()
             return false
         }
         confirmDocumentContext(client)
         let characters = KeyMapping.text(for: key)
         // 英文模式下沒有組字時引擎交還字母，App 照 Caps Lock 收到大寫，與右 Shift 的英文模式同一條路。
-        return send(Request(type: "key", key: key, digitBefore: digitBefore(client, characters: characters)),
-                    to: client, characters: characters)
+        let handled = send(Request(type: "key", key: key, digitBefore: digitBefore(client, characters: characters)),
+                           to: client, characters: characters)
+        if !handled { left.passed(key, seen: leftOf(client), clicked: Self.lastClick(), now: ProcessInfo.processInfo.systemUptime) }
+        return handled
     }
 
     // 輸入法選單（選單列的輸入來源選單）：背景執行被關閉時固定顯示回去的入口，不只靠通知。
@@ -307,6 +318,7 @@ final class LingxiInputController: IMKInputController {
         hint.orderOut(nil)
         snapshot = nil
         pendingContext = nil
+        left = LeftText()
         lastCaret = nil
         session.reset()
         session.use(.current)
@@ -351,6 +363,7 @@ final class LingxiInputController: IMKInputController {
         floating.reset()
         dropQueued() // callbacks from the old client must not survive focus loss
         pendingContext = nil
+        left = LeftText()
         lastCaret = nil
         session.reset()
         snapshot = nil
@@ -363,6 +376,7 @@ final class LingxiInputController: IMKInputController {
         let started = ShellStats.shared.mark()
         defer { ShellStats.shared.noteStall("commit", since: started) }
         toggleArmed = false // 點到別處等由系統結束組字的時機；沒有組字時也不再放回注音
+        defer { left.forget() } // 先送出組字，再忘掉
         guard let client = sender as? IMKTextInput else { return }
         forgetDigit(client) // 點到別處：游標不一定還在剛打的數字後面（#337）；組字中由下面的送出清掉
         let composing = snapshot?.composing == true && queued.isEmpty && !queued.isProcessing
@@ -407,6 +421,7 @@ final class LingxiInputController: IMKInputController {
         floating.reset()
         dropQueued()
         pendingContext = nil
+        left.forget()
         panel.orderOut(nil)
         session.reset()
         snapshot = nil
@@ -439,6 +454,20 @@ final class LingxiInputController: IMKInputController {
         return CaretText.digitBefore(selection: client.selectedRange(), read: { client.attributedSubstring(from: $0)?.string })
     }
 
+    /// 請求引擎；開始組字的鍵帶上前文。
+    private func ask(_ request: Request, characters: String?, client: IMKTextInput) throws -> Snapshot {
+        let starts = request.type == "key" && characters != nil && snapshot?.composing != true &&
+            !capsMode && snapshot?.mode != "english"
+        return try session.handle(request, left: !starts ? nil : {
+            self.left.start(seen: self.leftOf(client), clicked: Self.lastClick(), now: ProcessInfo.processInfo.systemUptime)
+        })
+    }
+
+    private func leftOf(_ client: IMKTextInput) -> String? {
+        guard session.guessesAhead, !capsMode, snapshot?.mode != "english" else { return nil }
+        return LeftText.read(selection: client.selectedRange(), read: { client.attributedSubstring(from: $0)?.string })
+    }
+
     private func dropQueued() {
         retry?.invalidate()
         retry = nil
@@ -457,6 +486,7 @@ final class LingxiInputController: IMKInputController {
         capsMode = false
         capsViaMode = false
         pendingContext = nil
+        left.forget()
         lastCaret = nil
         panel.orderOut(nil)
         hint.orderOut(nil)
@@ -509,12 +539,13 @@ final class LingxiInputController: IMKInputController {
             try queued.drain { item in
                 guard !bypassSecureInput(client) else { return }
                 let generation = queued.cancellationGeneration
-                let next = try session.handle(item.request)
+                let next = try ask(item.request, characters: item.characters, client: client)
                 render(next, to: client)
                 guard queued.cancellationGeneration == generation, !queued.isEmpty, !bypassSecureInput(client) else { return }
                 if !next.handled, let characters = item.characters, !characters.isEmpty {
                     // Keep this callback inside the queue's processing guard too.
                     queued.present { client.insertText(characters, replacementRange: replacement) }
+                    left.forget()
                 }
             }
         } catch EngineError.starting {
@@ -553,6 +584,7 @@ final class LingxiInputController: IMKInputController {
         session.reset()
         snapshot = nil
         pendingContext = nil
+        left.forget()
         panel.orderOut(nil)
         queued.append(restore)
         let wasRendering = rendering
@@ -610,7 +642,7 @@ final class LingxiInputController: IMKInputController {
         }
         func perform(_ request: Request) throws -> Bool {
             try queued.perform {
-                let next = try session.handle(request)
+                let next = try ask(request, characters: characters, client: client)
                 render(next, to: client)
                 return next.handled
             }
@@ -673,6 +705,7 @@ final class LingxiInputController: IMKInputController {
         }
         snapshot = nil
         pendingContext = nil
+        left.forget()
         panel.orderOut(nil)
         rendering = false
         // A callback during the fallback must not resurrect old requests.
@@ -752,6 +785,7 @@ final class LingxiInputController: IMKInputController {
             floating.textInserted(at: now)
             floating.caretAfterInsert(start.map { $0 + (commit as NSString).length })
             guard queued.cancellationGeneration == generation else { return }
+            left.committed(commit, now: now)
             pendingContext = session.contextEnabled ? next.contextID.map { ($0, commit) } : nil
         } else if !next.composing, let range = leftoverRange(client) {
             // 救回的組字被取消（Esc、刪光）：App 留下的殘字也一起刪掉。

@@ -164,6 +164,8 @@ type Request struct {
 	// 記成選字模型的一個位元（見 rerank.Request.DigitBefore），不記數字本身。外殼看不到英數模式的按鍵時才需要送
 	// （Windows TSF 在開始組字的第一個按鍵讀）；其他外殼的英數按鍵都經過核心，由核心自己記。
 	DigitBefore *bool `json:"digit_before,omitempty"`
+	// Left 是開始組字時游標前的文字，nil 是外殼沒送。只有倉頡打開 guess_ahead 時使用，只留在記憶體。
+	Left *string `json:"left,omitempty"`
 }
 
 // NearKey 是一次點按的鄰鍵假設。

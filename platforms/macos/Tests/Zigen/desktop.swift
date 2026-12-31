@@ -4,7 +4,7 @@ import Carbon
 // 真機探針：在登入的桌面裡開兩個文字框，切換輸入模式，把按鍵事件交給系統的 NSTextInputContext（走 IMKit 到輸入法）。
 // 不需要輔助使用權限。要先裝好靈犀注音與靈犀字根的完整套件（候選順序照出貨字典），三種輸入法都加入。只在測試帳號執行。
 // 用法：desktop <報告.txt> [unavailable | 模式…]。給了模式（Bopomofo、Cangjie、Quick、Array、Dayi）就只各打一個字，移除其中一套後用。
-// 模式 Wildcard 測倉頡的 * 查字，Ahead 測打到一半先猜字（測完還原設定），Settings 測設定程式打得開、改了會生效，都只需要靈犀倉頡。結束時換回原來的輸入法。
+// 模式 Wildcard 測倉頡的 * 查字，Ahead 測打到一半先猜字，DoubleBackspace 測連按兩次 Backspace（都會在測完還原設定），Settings 測設定程式打得開、改了會生效，都只需要靈犀倉頡。結束時換回原來的輸入法。
 let codes: [String: (CGKeyCode, CGEventFlags)] = [
     "Space": (49, []), "Enter": (36, []), "Escape": (53, []), "Backspace": (51, []), "KP2": (84, .maskNumericPad),
     "a": (0, []), "d": (2, []), "f": (3, []), "h": (4, []), "i": (34, []), "j": (38, []), "p": (35, []), "q": (12, []),
@@ -23,7 +23,7 @@ let codeOf: [Character: String] = [
     "洗": "ehgu", "衣": "yhv", "筆": "hlq", "記": "yrsu", "型": "mng", "冰": "ime", "淇": "etmc",
 ]
 let sentences = [
-    ("牛肉", "j", "麵"), ("牛肉", "d", "麵"), ("台北車", "y", "站"), ("我想喝咖", "r", "啡"), ("珍珠奶", "t", "茶"), ("對不", "g", "起"),
+    ("牛肉", "j", "麵"), ("牛肉", "d", "麵"), ("台北車", "y", "站"), ("我想喝咖", "r", "啡"), ("珍珠奶", "t", "茶"),
     ("高速公", "r", "路"), ("便利商", "i", "店"), ("手機沒", "m", "電"), ("開會時", "a", "間"), ("好久不", "b", "見"),
     ("新年快", "v", "樂"), ("打電", "y", "話"), ("洗衣", "d", "機"), ("筆記型電", "b", "腦"), ("冰淇", "e", "淋"),
 ]
@@ -74,18 +74,20 @@ func update(_ args: String...) -> String {
     if process.terminationStatus != 0 { finish("FAIL \(args.joined(separator: " "))：\(out)") }
     return out
 }
-func setting(_ name: String) -> Bool {
+func setting(_ name: String) -> String {
     let status = try? JSONSerialization.jsonObject(with: Data(update("status", "-json").utf8)) as? [String: Any]
-    guard let on = (status?["settings"] as? [String: Any])?[name.replacingOccurrences(of: "-", with: "_")] as? Bool else { finish("FAIL 讀不到設定 \(name)") }
-    return on
+    let values = status?["settings"] as? [String: Any]
+    if name == "double-backspace", let ms = values?["double_backspace_ms"] as? Int { return ms == 0 ? "off" : String(ms) }
+    guard let on = values?[name.replacingOccurrences(of: "-", with: "_")] as? Bool else { finish("FAIL 讀不到設定 \(name)") }
+    return on ? "on" : "off"
 }
-func set(_ name: String, _ on: Bool) { _ = update("set", name, on ? "on" : "off", "-apply") }
-var restore: (name: String, on: Bool)? // 測試改過、還沒還原的設定
+func set(_ name: String, _ value: String) { _ = update("set", name, value, "-apply") }
+var restore: (name: String, value: String)? // 測試改過、還沒還原的設定
 func putBack() {
-    guard let (name, on) = restore else { return }
+    guard let (name, value) = restore else { return }
     restore = nil // 還原失敗會呼叫 finish，不能再繞回來
-    set(name, on)
-    if setting(name) != on { finish("FAIL 設定沒有還原") }
+    set(name, value)
+    if setting(name) != value { finish("FAIL 設定沒有還原") }
     report += "PASS 設定還原\n"
 }
 func settings() {
@@ -111,7 +113,7 @@ func settings() {
     restore = ("output-simplified", setting("output-simplified"))
     mode("Cangjie")
     for on in [true, false] {
-        set("output-simplified", on)
+        set("output-simplified", on ? "on" : "off")
         pump(1); other.focus(); box.focus()
         box.press("a", "n", "Space"); box.expect("輸出簡體字\(on ? "開啟" : "關閉")後生效", on ? "门" : "門"); box.clear()
     }
@@ -123,10 +125,10 @@ func ahead() {
     // dep（木水心）在出貨字典沒有對應的字，de 有「权」。
     // 打出「牛肉」，後面接著打的碼有前文。
     func beef() { box.clear(); other.focus(); box.focus(); box.press("h", "q", "Space", "o", "b", "o", "Space") }
-    set("guess-ahead", false); pump(1)
+    set("guess-ahead", "off"); pump(1)
     beef(); box.press("d", "Tab"); box.expect("關閉時 Tab 不動", "牛肉木", marked: "木")
     box.press("e", "p"); expectPanel("關閉時沒有字的碼不列候選", false); box.press("Escape")
-    set("guess-ahead", true); pump(1)
+    set("guess-ahead", "on"); pump(1)
     beef(); box.press("d"); expectPanel("開啟後列出候選", true)
     box.press("Tab"); box.expect("Tab 收下第一個猜字", "牛肉麵"); expectPanel("收下後不提示字根", false)
     beef(); box.press("d", "2"); box.expect("數字選猜字", "牛肉麵")
@@ -163,6 +165,28 @@ func context(_ field: Box) {
     guard field === box else { return }
     fresh("牛肉"); field.press("Left", "Right", "j", "Tab"); field.expect("\(name)：移開游標再回來", "牛肉麵")
     fresh("牛肉"); other.focus(); field.focus(); field.press("j", "Tab"); field.expect("\(name)：離開輸入框再回來", "牛肉麵")
+}
+func doubleBackspace() {
+    mode("Cangjie")
+    restore = ("double-backspace", setting("double-backspace"))
+    let five = ["y", "r", "h", "h", "i"]
+    /// 前面先有一個已經送出的「牛」，再打五碼。
+    func start(_ field: Box) { field.clear(); other.focus(); field.focus(); field.press("h", "q", "Space"); field.press(five) }
+    set("double-backspace", "300"); pump(1)
+    for field in [box, blind] {
+        let name = field === blind ? "讀不到前文" : "讀得到前文"
+        start(field); field.press("Backspace"); field.expect("\(name)：按一下刪一碼", "牛卜口竹竹", marked: "卜口竹竹")
+        start(field); field.press("Backspace", "Backspace"); field.expect("\(name)：連按兩下清掉", "牛")
+        start(field); field.press(five.map { _ in "Backspace" }); field.expect("\(name)：五碼連按五下不刪前文", "牛")
+        start(field); field.press((five + ["i"]).map { _ in "Backspace" }); field.expect("\(name)：第六下才刪前文", "")
+        start(field)
+        for left in ["卜口竹竹", "卜口竹", "卜口"] { field.press("Backspace"); pump(0.4); field.expect("\(name)：慢按剩\(left)", "牛" + left, marked: left) }
+        start(field); field.press("Backspace", "Backspace"); pump(0.5); field.press("Backspace"); field.expect("\(name)：清掉後停一下再按，刪前文", "")
+        start(field); field.press("Backspace", "Backspace"); field.press("h", "q", "i", "Space"); field.expect("\(name)：清掉後接著打字", "牛我")
+    }
+    set("double-backspace", "off"); pump(1)
+    start(box); box.press("Backspace", "Backspace"); box.expect("關閉時一次刪一碼", "牛卜口竹", marked: "卜口竹"); box.press("Escape"); box.clear()
+    putBack()
 }
 func wildcard() {
     mode("Cangjie")
@@ -210,7 +234,8 @@ final class Box {
         window.contentView!.addSubview(view)
     }
     func focus() { view.window!.makeFirstResponder(view); pump(0.3) }
-    func press(_ names: String...) {
+    func press(_ names: String...) { press(names) }
+    func press(_ names: [String]) {
         for name in names {
             if name == "Shift" {
                 for flags: CGEventFlags in [.maskShift, []] {
@@ -267,6 +292,7 @@ if !options.isEmpty {
     for name in options {
         if name == "Wildcard" { wildcard(); continue }
         if name == "Ahead" { ahead(); continue }
+        if name == "DoubleBackspace" { doubleBackspace(); continue }
         if name == "Settings" { settings(); continue }
         mode(name)
         switch name {

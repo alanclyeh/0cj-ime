@@ -142,9 +142,13 @@ func TestCangjieRealTable(t *testing.T) {
 				on.press(proto.KeyEscape)
 				on.press(proto.KeyEscape)
 				if len(ahead) > 0 {
-					on.typeKeys(code)
-					if snap := on.key("Tab"); snap.Commit != ahead[0] {
-						t.Errorf("%s 按 Tab 送出 %q，應為 %s", code, snap.Commit, ahead[0])
+					// 顯示中文補全提示時 Tab 收下補全。
+					want := ahead[0]
+					if snap := on.typeKeys(code); snap.Suggestion != "" {
+						want = snap.Suggestion
+					}
+					if snap := on.key("Tab"); snap.Commit != want {
+						t.Errorf("%s 按 Tab 送出 %q，應為 %s", code, snap.Commit, want)
 					}
 				}
 				off.press(proto.KeyEscape)
@@ -261,10 +265,12 @@ func TestCangjieRealSentences(t *testing.T) {
 		for at < len(got) && codes[c.code][strings.Split(got[at], "|")[0]] {
 			at++
 		}
+		// 前文只經 left 給時，補全看不到，可能同時提示「卜」開頭的詞，這時不標 Tab。
 		note := ""
-		if c.sure {
+		if c.sure && s.typeKeys(c.code).Suggestion == "" {
 			note = "Tab"
 		}
+		s.press(proto.KeyEscape)
 		t.Logf("%s＋%s：%q", c.left, c.code, got)
 		if at >= len(got) || got[at] != c.want+"|"+note {
 			t.Errorf("%s＋%s 的候選 %q，第一個猜字應為 %s|%s", c.left, c.code, got, c.want, note)
@@ -282,8 +288,44 @@ func TestCangjieRealSentences(t *testing.T) {
 	for _, c := range []struct{ left, code, want string }{
 		{"台北车", "y", "站"}, {"对不", "g", "起"}, {"手机没", "m", "電"}, {"开会时", "a", "間"}, {"打电", "y", "話"}, {"笔记型电", "b", "腦"}, {"牛肉", "j", "麵"},
 	} {
-		if got := s.withLeft(c.left, c.code, proto.KeyEscape); !slices.Contains(got, c.want+"|Tab") {
-			t.Errorf("簡體 %s＋%s 的候選 %q，應有 %s|Tab", c.left, c.code, got, c.want)
+		if got := s.withLeft(c.left, c.code, proto.KeyEscape); !slices.ContainsFunc(got, func(g string) bool { return strings.HasPrefix(g, c.want+"|") }) {
+			t.Errorf("簡體 %s＋%s 的候選 %q，應有 %s", c.left, c.code, got, c.want)
 		}
+	}
+}
+
+// 逐字送出、外殼確認過前文時，補全和先猜字看同一段前文。
+func TestCangjieRealTypedContext(t *testing.T) {
+	data, codes := cangjieData(t)
+	codeOf := func(word string) string {
+		best := ""
+		for code, words := range codes {
+			if words[word] && code[0] != 'z' && (best == "" || code < best) {
+				best = code
+			}
+		}
+		return best
+	}
+	s := realCangjie(t, data, ipcGuessAhead)
+	for _, c := range []struct{ left, code, want string }{{"打電", "y", "話"}, {"台北車", "y", "站"}, {"牛肉", "d", "麵"}} {
+		s.send(proto.Request{Type: proto.Context, ContextEnabled: true})
+		for _, w := range c.left {
+			code := codeOf(string(w))
+			snap := s.typeKeys(code)
+			at := slices.Index(texts(snap), string(w))
+			if at < 0 {
+				t.Fatalf("%s 沒有列出 %c", code, w)
+			}
+			s.send(proto.Request{Type: proto.Select, Index: at})
+			s.confirm()
+		}
+		left := c.left
+		snap := s.send(proto.Request{Type: proto.Key, Key: c.code, Left: &left})
+		t.Logf("%s＋%s：%q，補全 %q", c.left, c.code, texts(snap), snap.Suggestion)
+		if snap.Suggestion != "" {
+			t.Errorf("%s＋%s 不該提示補全 %q", c.left, c.code, snap.Suggestion)
+		}
+		s.wantCommit("Tab", c.want)
+		s.press(",") // 換句
 	}
 }

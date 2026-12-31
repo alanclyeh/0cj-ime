@@ -86,15 +86,36 @@ func TestDoubleBackspaceTimes(t *testing.T) {
 		time.Sleep(350 * time.Millisecond)
 		s.wantErase(c.want, true)
 	}
-	// 清掉之後停一下再按，交給程式。
-	eraseWithin(t, 200)
-	s := cangjieSession(t, "0c", 0)
-	s.typeKeys("yrhhi")
-	s.wantErase("卜口竹竹", true)
-	s.wantErase("", true)
-	time.Sleep(250 * time.Millisecond)
-	s.wantErase("", false)
-	s.wantErase("", false)
+	for _, c := range []struct {
+		ms, gap int
+		want    string
+	}{{100, 40, ""}, {100, 170, "女"}, {250, 150, ""}, {250, 320, "女"}} {
+		eraseWithin(t, c.ms)
+		s := cangjieSession(t, "0c", 0)
+		s.typeKeys("vnd")
+		s.wantErase("女弓", true)
+		time.Sleep(time.Duration(c.gap) * time.Millisecond)
+		s.wantErase(c.want, true)
+	}
+}
+
+// 清掉之後多按的幾下，觸發時限設得再短也有 0.3 秒；設得更長就照設定。
+func TestDoubleBackspaceSpare(t *testing.T) {
+	for _, c := range []struct {
+		ms, gap int
+		kept    bool
+	}{{100, 200, true}, {100, 380, false}, {200, 230, true}, {600, 400, true}} {
+		eraseWithin(t, c.ms)
+		s := cangjieSession(t, "0c", 0)
+		s.typeKeys("yrhhi")
+		s.wantErase("卜口竹竹", true)
+		s.wantErase("", true)
+		for range 3 {
+			time.Sleep(time.Duration(c.gap) * time.Millisecond)
+			s.wantErase("", c.kept)
+		}
+		s.wantErase("", false)
+	}
 }
 
 func TestDoubleBackspaceIgnoresShellRequests(t *testing.T) {
@@ -188,7 +209,8 @@ func TestDoubleBackspaceLeavesQuick(t *testing.T) {
 // 設定檔的值到引擎，health 回報實際使用的值。
 func TestDoubleBackspaceSetting(t *testing.T) {
 	for _, c := range []struct{ raw, want string }{
-		{"300", "300"}, {"600", "600"}, {"0", "0"}, {"250", "0"}, {"700", "0"}, {`"300"`, "0"}, {"-300", "0"}, {"null", "0"},
+		{"100", "100"}, {"150", "150"}, {"200", "200"}, {"250", "250"}, {"300", "300"}, {"400", "400"}, {"500", "500"}, {"600", "600"},
+		{"0", "0"}, {"50", "0"}, {"350", "0"}, {"700", "0"}, {`"300"`, "0"}, {"-300", "0"}, {"null", "0"},
 	} {
 		root := hostDir(t)
 		hostSettings(t, root, []byte(`{"selection":"statistical","double_backspace_ms":`+c.raw+`}`))

@@ -557,13 +557,11 @@ static zc_root_result choose(zc_session *s, const char *k, bool send, zc_snapsho
     return zc_turns_page(s,k) ? ZC_ROOT_MENU : ZC_ROOT_DONE;
 }
 
-static bool erased_recently(const zc_session *s) {
-    return s->erased_at && s->now_ms-s->erased_at<=s->opt.double_backspace_ms;
-}
+static bool erased_within(const zc_session *s, uint64_t ms) { return s->erased_at && s->now_ms-s->erased_at<=ms; }
 
 // 連按兩次 Backspace 清掉整個碼。
 static zc_root_result erase(zc_session *s, bool all) {
-    if (!all && erased_recently(s)) {
+    if (!all && erased_within(s,s->opt.double_backspace_ms)) {
         s->spare_erases=s->py_n-1;
         all=true;
     }
@@ -573,9 +571,9 @@ static zc_root_result erase(zc_session *s, bool all) {
     return result(list_words(s,false));
 }
 
-// 習慣一碼按一下的人會繼續按完，多的幾下不能刪到已經送出的字。
+// 習慣一碼按一下的人會繼續按完，多的幾下不能刪到已經送出的字。時限另計，觸發的時限設得再短也有 0.3 秒。
 static bool absorb_erase(zc_session *s) {
-    if (!s->spare_erases || !erased_recently(s)) return false;
+    if (!s->spare_erases || !erased_within(s,s->opt.double_backspace_ms>300 ? s->opt.double_backspace_ms : 300)) return false;
     --s->spare_erases;
     s->erased_at=s->now_ms;
     return true;

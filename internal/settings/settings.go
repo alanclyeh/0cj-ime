@@ -332,6 +332,9 @@ func defaultToggleKey(goos string) string {
 // 常誤切的人要短一點。RIME 固定 500 毫秒。
 var ShiftTapChoices = []int{200, 300, 400, 500, 600}
 
+// DoubleBackspaceChoices 是「連按兩次 Backspace 清除字根」可選的時間（毫秒）；引擎的 settings.c 有同一份。
+var DoubleBackspaceChoices = []int{100, 150, 200, 250, 300, 400, 500, 600}
+
 const DefaultShiftTapMS = 300
 
 // ShiftTapMillis 是引擎回報給外殼的單按時限（毫秒）；值不在選單裡（零值的 Settings）時是預設的 300。
@@ -441,7 +444,7 @@ func (s *Settings) UnmarshalJSON(b []byte) error {
 		boolean("guess_ahead", &s.GuessAhead)
 		if raw, ok := take("double_backspace_ms"); ok {
 			var ms int
-			if json.Unmarshal(raw, &ms) == nil && (ms == 0 || slices.Contains(ShiftTapChoices, ms)) {
+			if json.Unmarshal(raw, &ms) == nil && (ms == 0 || slices.Contains(DoubleBackspaceChoices, ms)) {
 				s.DoubleBackspaceMS = ms
 			} else {
 				kept["double_backspace_ms"] = raw
@@ -837,7 +840,7 @@ func (s Settings) valueLabels(key string) map[string]string {
 		return out
 	case "double-backspace":
 		out := map[string]string{"off": "關閉"}
-		for _, ms := range ShiftTapChoices {
+		for _, ms := range DoubleBackspaceChoices {
 			out[strconv.Itoa(ms)] = strconv.FormatFloat(float64(ms)/1000, 'f', -1, 64) + " 秒內"
 		}
 		return out
@@ -1090,7 +1093,11 @@ func specsOn(goos string) []spec {
 	out = append(out, spec{"shift-tap-ms", shiftTapLabel, shiftTapDescription, strconv.Itoa(DefaultShiftTapMS), tapValues,
 		func(s Settings) string { return strconv.Itoa(s.ShiftTapMillis()) }})
 	if product.Zigen {
-		out = append(out, spec{"double-backspace", "連按兩次 Backspace 清除字根", "打錯時連按兩下就清掉整個碼；速成不適用，按 Esc 一樣能清除。", "off", append([]string{"off"}, tapValues...),
+		eraseValues := []string{"off"}
+		for _, ms := range DoubleBackspaceChoices {
+			eraseValues = append(eraseValues, strconv.Itoa(ms))
+		}
+		out = append(out, spec{"double-backspace", "連按兩次 Backspace 清除字根", "打錯時連按兩下就清掉整個碼；速成不適用，按 Esc 一樣能清除。", "off", eraseValues,
 			func(s Settings) string {
 				if s.DoubleBackspaceMS == 0 {
 					return "off"

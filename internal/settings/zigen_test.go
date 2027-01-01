@@ -143,7 +143,7 @@ func TestZigenEveryItemCanBeSaved(t *testing.T) {
 // 「連按兩次 Backspace 清除字根」預設關，讀不懂的值當關閉，存檔時保留原文。
 func TestZigenDoubleBackspace(t *testing.T) {
 	path := filepath.Join(t.TempDir(), FileName)
-	for _, value := range []string{"100", "150", "200", "250", "300", "400", "500", "600", "off"} {
+	for _, value := range []string{"100", "130", "150", "170", "200", "off"} {
 		s, err := Load(path)
 		if err != nil {
 			t.Fatal(err)
@@ -163,12 +163,12 @@ func TestZigenDoubleBackspace(t *testing.T) {
 	if got, _ := s.Value("double-backspace"); got != "off" {
 		t.Errorf("預設 %q", got)
 	}
-	for _, bad := range []string{"0", "50", "350", "on", ""} {
+	for _, bad := range []string{"0", "50", "140", "250", "300", "on", ""} {
 		if s.Set("double-backspace", bad) == nil {
 			t.Errorf("接受了 %q", bad)
 		}
 	}
-	for _, raw := range []string{"350", `"300"`, "true"} {
+	for _, raw := range []string{"250", "300", `"200"`, "true"} {
 		if err := os.WriteFile(path, []byte(`{"schema":1,"double_backspace_ms":`+raw+`}`), 0600); err != nil {
 			t.Fatal(err)
 		}

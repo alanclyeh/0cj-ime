@@ -571,9 +571,9 @@ static zc_root_result erase(zc_session *s, bool all) {
     return result(list_words(s,false));
 }
 
-// 習慣一碼按一下的人會繼續按完，多的幾下不能刪到已經送出的字。時限另計，觸發的時限設得再短也有 0.3 秒。
+// 習慣一碼按一下的人會繼續按完，多的幾下不能刪到已經送出的字。時限固定 0.3 秒，和觸發的時限無關。
 static bool absorb_erase(zc_session *s) {
-    if (!s->spare_erases || !erased_within(s,s->opt.double_backspace_ms>300 ? s->opt.double_backspace_ms : 300)) return false;
+    if (!s->spare_erases || !erased_within(s,300)) return false;
     --s->spare_erases;
     s->erased_at=s->now_ms;
     return true;

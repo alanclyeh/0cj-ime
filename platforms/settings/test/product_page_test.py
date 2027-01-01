@@ -156,7 +156,7 @@ class ProductTests:
         self.assertIn("行列、大易固定十個", text)
         self.assertIn("有提示時按 Tab 補全", text)
         erase = self.page.locator("select[name=double-backspace]")
-        self.assertEqual(erase.locator("option").all_text_contents(), ["關閉", "0.1 秒內", "0.15 秒內", "0.2 秒內", "0.25 秒內", "0.3 秒內", "0.4 秒內", "0.5 秒內", "0.6 秒內"])
+        self.assertEqual(erase.locator("option").all_text_contents(), ["關閉", "0.1 秒內", "0.13 秒內", "0.15 秒內", "0.17 秒內", "0.2 秒內"])
         self.assertEqual(erase.input_value(), "off")
         self.assertEqual(self.js("""document.querySelector('[aria-labelledby="label-style-tab"]').selectedOptions[0].textContent"""), "接受補全")
 

@@ -357,9 +357,9 @@ func TestZigenDoubleBackspaceContract(t *testing.T) {
 	for _, c := range []struct {
 		runtime, running string
 		pending          bool
-	}{{"0", "off", false}, {"300", "300", true}} {
+	}{{"0", "off", false}, {"170", "170", true}} {
 		doc := buildSettingsDoc(basePath(), modelStatusDial(map[string]string{"double_backspace_ms": c.runtime}, true))
-		if it := item(t, doc, "double-backspace"); it.Value != "off" || it.Pending != c.pending || it.ValueLabels["300"] != "0.3 秒內" {
+		if it := item(t, doc, "double-backspace"); it.Value != "off" || it.Pending != c.pending || it.ValueLabels["170"] != "0.17 秒內" {
 			t.Errorf("引擎回報 %s：%+v", c.runtime, it)
 		}
 		if got := runningValues(map[string]string{"double_backspace_ms": c.runtime})["double-backspace"]; got != c.running {

@@ -333,7 +333,7 @@ func defaultToggleKey(goos string) string {
 var ShiftTapChoices = []int{200, 300, 400, 500, 600}
 
 // DoubleBackspaceChoices 是「連按兩次 Backspace 清除字根」可選的時間（毫秒）；引擎的 settings.c 有同一份。
-var DoubleBackspaceChoices = []int{100, 150, 200, 250, 300, 400, 500, 600}
+var DoubleBackspaceChoices = []int{100, 130, 150, 170, 200}
 
 const DefaultShiftTapMS = 300
 

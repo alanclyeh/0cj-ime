@@ -180,7 +180,7 @@ func doubleBackspace() {
     let five = ["y", "r", "h", "h", "i"]
     /// 前面先有一個已經送出的「牛」，再打五碼。先按 Esc：上一項沒打完的碼在換輸入框時會送出字母。
     func start(_ field: Box) { field.focus(); field.press("Escape"); field.clear(); other.focus(); field.focus(); field.press("h", "q", "Space"); field.press(five) }
-    set("double-backspace", "300"); pump(1)
+    set("double-backspace", "200"); pump(1)
     for field in [box, blind] {
         let name = field === blind ? "讀不到前文" : "讀得到前文"
         start(field); field.press("Backspace"); field.expect("\(name)：按一下刪一碼", "牛卜口竹竹", marked: "卜口竹竹")

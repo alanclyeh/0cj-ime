@@ -216,7 +216,7 @@ func TestZigenAheadFollowsContext(t *testing.T) {
 func TestZigenAheadKeysWithWord(t *testing.T) {
 	s := aheadSession(t, "0c", "cangjie", ipcGuessAhead)
 	for _, c := range []struct{ key, want string }{
-		{" ", "木"}, {proto.KeyEnter, "木"}, {",", "木，"}, {"1", "木"}, {"2", "林"}, {"KP4", "麵"}, {"Tab", "林"},
+		{" ", "木"}, {proto.KeyEnter, "木"}, {",", "木，"}, {"1", "木"}, {"2", "林"}, {"KP4", "麵"}, {"Tab", "木"},
 	} {
 		s.typeKeys("d")
 		s.wantCommit(c.key, c.want)
@@ -224,10 +224,10 @@ func TestZigenAheadKeysWithWord(t *testing.T) {
 	s.typeKeys("d")
 	s.press("Down")
 	s.wantCommit(" ", "林")
-	// 反白移走後 Tab 還是收下第一個猜字。
+	// 反白移走後 Tab 還是收下最可能的字。
 	s.typeKeys("d")
 	s.press("Down", "Down")
-	s.wantCommit("Tab", "林")
+	s.wantCommit("Tab", "木")
 	s.typeKeys("d")
 	s.send(proto.Request{Type: proto.Select, Index: 2})
 	if s.last.Commit != "麥" || s.composing() {
@@ -360,7 +360,7 @@ func TestZigenAheadLeavesWildcardAndQuick(t *testing.T) {
 	same("quick", "", "d", "d", "Tab", "d", "c", "Down", " ", proto.KeyEnter)
 }
 
-// 一次只猜一個字：不論有沒有把握都不提示中文補全，Tab 收下第一個猜字。
+// 一次只猜一個字：不論有沒有把握都不提示中文補全，Tab 收下最可能的字，剛好對應的字也算在內。
 func TestZigenAheadWithoutCompletion(t *testing.T) {
 	s := aheadSessionWith(t, "0c", "cangjie", ipcGuessAhead, map[string]float64{"日子": .05, "木瓜": .05})
 	for _, c := range []struct {
@@ -368,7 +368,7 @@ func TestZigenAheadWithoutCompletion(t *testing.T) {
 		want      []string
 	}{
 		{"a", "早", []string{"日|", "早|Tab", "旦|", "晶|"}},
-		{"d", "林", []string{"木|", "林|", "麥|", "麵|"}},
+		{"d", "木", []string{"木|", "林|", "麥|", "麵|"}},
 	} {
 		s.wantAhead(c.code, 0, c.want...)
 		if s.last.Suggestion != "" {

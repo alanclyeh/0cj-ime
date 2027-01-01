@@ -172,7 +172,7 @@ struct zc_session {
     bool root_quick; // 列出的是行列的簡碼
     zc_syllable root_recalled; // 用 * 查到的字的碼，字送出後提示
     bool passive_menu; // 組字時自動列出的候選，除選字與翻頁鍵外照常打字
-    struct { size_t at, count; bool unselected; } ahead; // 倉頡先猜的字在 menu 的範圍。unselected 是只有猜字、還沒用方向鍵選
+    struct { size_t at, count, best; bool unselected; } ahead; // 倉頡先猜的字在 menu 的範圍。best 是 Tab 收下的字，剛好對應的字最可能時是那個字。unselected 是只有猜字、還沒用方向鍵選
     size_t split; // 多字詞後接單字清單的起點
     bool before;
     unsigned display_columns;

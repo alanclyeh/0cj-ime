@@ -8,7 +8,7 @@
 // 打錯一碼時列出可能要打的字：打錯、少打、多打一碼，或相鄰兩碼對調。
 // 碼表（opt.table）打法相同，字根鍵、選字鍵和候選順序照碼表，見 docs/zigen-tables.md。
 // 行列、大易的空白不直接送同碼的第一個字，先停下來選（root_choosing）；使用者匯入的碼表照倉頡，空白就送。
-// 倉頡的 opt.guess_ahead 開啟時，打到一半就先列出碼更長的字，Tab 收下第一個。
+// 倉頡的 opt.guess_ahead 開啟時，打到一半就先列出碼更長的字，Tab 收下最可能的一個字，剛好對應的字也算在內。
 
 enum { GUESSES=20, MATCHES=50, AHEAD=3 };
 static const double SURE=.7; // 第一個猜字佔的分數超過這個比例才標示 Tab
@@ -265,9 +265,12 @@ static bool find_ahead(zc_session *s, guess_list *list) {
     for (size_t i=0; i<list->count && s->ahead.count<AHEAD; ++i) {
         guess g=list->items[i];
         bool known=false;
-        for (size_t j=0; j<s->ahead.at && !known; ++j)
+        for (size_t j=0; j<s->ahead.at && !known; ++j) {
             known=strlen(s->menu[j].word)==g.entry.bytes && !memcmp(s->menu[j].word,g.entry.surface,g.entry.bytes);
+            if (known && !i) s->ahead.best=j;
+        }
         if (known) continue;
+        if (!i) s->ahead.best=s->options;
         if (!zc_offer(s,g.entry,s->cursor,0,false)) return false;
         option *o=s->menu+s->options-1;
         if (!(o->readings=malloc(sizeof(*o->readings)))) return false;
@@ -458,7 +461,7 @@ const char *zc_root_title(const zc_session *s) { return opens_emoji(s) ? "Tab �
 
 // 組字區顯示的是字根，Tab 提示要包含這次要送出的整段文字。行列簡碼、萬用字元、猜測及符號不提示。
 bool zc_cangjie_suggest(zc_session *s) {
-    if (guesses_ahead(s)) return true; // 先猜字一次只猜一個字，Tab 收猜字
+    if (guesses_ahead(s)) return true; // 先猜字一次只出一個字
     if (!s->py_n || !s->passive_menu || s->root_quick || !exact(s) || symbol_start(s) ||
         s->menu[s->highlight].note) return true;
     const char *word=s->menu[s->highlight].word;
@@ -667,7 +670,7 @@ zc_root_result zc_cangjie_key(zc_session *s, const char **key, zc_snapshot *out)
     }
     if (!s->py_n) return !strcmp(k,"Backspace") && absorb_erase(s) ? ZC_ROOT_DONE : ZC_ROOT_PASS;
     if (!strcmp(k,"Backspace") || !strcmp(k,"Escape")) return erase(s,*k=='E');
-    if (s->ahead.count && !strcmp(k,"Tab")) return result(zc_cangjie_pick(s,s->ahead.at));
+    if (s->ahead.count && !strcmp(k,"Tab")) return result(zc_cangjie_pick(s,s->ahead.best));
     // 只有先猜的字時還沒有選哪一個，方向鍵才開始選。空白、Enter 與標點照沒有字的碼。
     if (s->ahead.unselected && moves(k) && strncmp(k,"Page",4)) {
         s->ahead.unselected=false;

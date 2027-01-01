@@ -145,8 +145,8 @@ func TestZigenCangjieRealTable(t *testing.T) {
 					if snap := on.typeKeys(code); snap.Suggestion != "" {
 						t.Errorf("%s 提示補全 %q", code, snap.Suggestion)
 					}
-					if snap := on.key("Tab"); snap.Commit != ahead[0] {
-						t.Errorf("%s 按 Tab 送出 %q，應為 %s", code, snap.Commit, ahead[0])
+					if snap := on.key("Tab"); snap.Commit != ahead[0] && !slices.Contains(exact, snap.Commit) {
+						t.Errorf("%s 按 Tab 送出 %q，應為 %s 或 %q", code, snap.Commit, ahead[0], exact)
 					}
 				}
 				off.press(proto.KeyEscape)
@@ -234,25 +234,26 @@ func TestZigenCangjieRealLatency(t *testing.T) {
 	}
 }
 
+func codeOf(codes map[string]map[string]bool, word string) string {
+	best := ""
+	for code, words := range codes {
+		if words[word] && code[0] != 'z' && (best == "" || code < best) {
+			best = code
+		}
+	}
+	return best
+}
+
 // 逐字送出、外殼確認過前文後，第一個猜字是 want 而且標示 Tab；取消重打也一樣。
 func TestZigenCangjieRealContext(t *testing.T) {
 	data, codes := cangjieData(t)
-	codeOf := func(word string) string {
-		best := ""
-		for code, words := range codes {
-			if words[word] && code[0] != 'z' && (best == "" || code < best) {
-				best = code
-			}
-		}
-		return best
-	}
 	s := realCangjie(t, data, ipcGuessAhead)
 	for _, c := range []struct{ left, code, want string }{
 		{"打電", "y", "話"}, {"台北車", "y", "站"}, {"牛肉", "d", "麵"}, {"珍珠奶", "t", "茶"}, {"新年快", "v", "樂"}, {"筆記型電", "b", "腦"}, {"對不", "g", "起"},
 	} {
 		s.send(proto.Request{Type: proto.Context, ContextEnabled: true})
 		for _, w := range c.left {
-			code := codeOf(string(w))
+			code := codeOf(codes, string(w))
 			at := slices.Index(itemTexts(s.typeKeys(code)), string(w))
 			if at < 0 {
 				t.Fatalf("%s 沒有列出 %c", code, w)
@@ -271,5 +272,45 @@ func TestZigenCangjieRealContext(t *testing.T) {
 		s.typeKeys(c.code)
 		s.wantCommit("Tab", c.want)
 		s.press(",") // 換句
+	}
+}
+
+// 前文逐字打完，再打下一個字的前 keys 碼，按 Tab 只送出這一個字。下、一、人、水是剛好對應的字。
+var cangjieTabs = []struct {
+	left string
+	keys int
+	want string
+}{
+	{"對不", 1, "起"}, {"明天", 2, "下"}, {"牛肉", 1, "麵"}, {"台北車", 1, "站"}, {"珍珠奶", 1, "茶"},
+	{"高速公", 1, "路"}, {"便利商", 1, "店"}, {"手機沒", 1, "電"}, {"開會時", 1, "間"}, {"好久不", 1, "見"},
+	{"新年快", 1, "樂"}, {"打電", 1, "話"}, {"洗衣", 1, "機"}, {"筆記型電", 1, "腦"}, {"冰淇", 1, "淋"},
+	{"生日快", 1, "樂"}, {"我想喝咖", 1, "啡"}, {"沒關", 1, "係"}, {"沒問", 1, "題"}, {"為什", 1, "麼"},
+	{"怎麼", 1, "辦"}, {"下星", 1, "期"}, {"星期", 1, "一"}, {"圖書", 1, "館"}, {"計程", 1, "車"},
+	{"火車", 1, "站"}, {"捷運", 1, "站"}, {"警察", 1, "局"}, {"垃圾", 1, "桶"}, {"電影", 1, "院"},
+	{"身分", 1, "證"}, {"信用", 1, "卡"}, {"天氣預", 1, "報"}, {"大學", 1, "生"}, {"小朋", 1, "友"},
+	{"台灣", 1, "人"}, {"我要喝", 1, "水"}, {"不客", 1, "氣"}, {"多少", 1, "錢"}, {"提款", 1, "機"},
+	{"電視", 1, "機"}, {"加油", 1, "站"}, {"腳踏", 1, "車"}, {"辛苦", 1, "了"}, {"我要回", 1, "家"},
+}
+
+func TestZigenCangjieRealTab(t *testing.T) {
+	data, codes := cangjieData(t)
+	for _, c := range cangjieTabs {
+		s := realCangjie(t, data, ipcGuessAhead)
+		s.send(proto.Request{Type: proto.Context, ContextEnabled: true})
+		for _, w := range c.left {
+			at := slices.Index(itemTexts(s.typeKeys(codeOf(codes, string(w)))), string(w))
+			if at < 0 {
+				t.Fatalf("沒有列出 %c", w)
+			}
+			s.send(proto.Request{Type: proto.Select, Index: at})
+			s.confirm()
+		}
+		code := codeOf(codes, c.want)[:c.keys]
+		hint := s.typeKeys(code).Suggestion
+		got := s.key("Tab").Commit
+		t.Logf("|%s|%s|%s|%s|", c.left, strings.ToUpper(code), c.want, got)
+		if got != c.want || hint != "" {
+			t.Errorf("%s＋%s＋Tab 送出 %q，應為 %s，補全 %q", c.left, code, got, c.want, hint)
+		}
 	}
 }

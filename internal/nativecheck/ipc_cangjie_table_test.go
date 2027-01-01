@@ -142,7 +142,7 @@ func TestZigenCangjieRealTable(t *testing.T) {
 				on.press(proto.KeyEscape)
 				on.press(proto.KeyEscape)
 				if len(ahead) > 0 {
-					// 顯示中文補全提示時 Tab 收下補全。
+					// 猜字沒把握、顯示中文補全提示時 Tab 收下補全。
 					want := ahead[0]
 					if snap := on.typeKeys(code); snap.Suggestion != "" {
 						want = snap.Suggestion
@@ -250,7 +250,7 @@ func TestZigenCangjieRealContext(t *testing.T) {
 	}
 	s := realCangjie(t, data, ipcGuessAhead)
 	for _, c := range []struct{ left, code, want string }{
-		{"打電", "y", "話"}, {"台北車", "y", "站"}, {"牛肉", "d", "麵"}, {"珍珠奶", "t", "茶"}, {"新年快", "v", "樂"}, {"筆記型電", "b", "腦"},
+		{"打電", "y", "話"}, {"台北車", "y", "站"}, {"牛肉", "d", "麵"}, {"珍珠奶", "t", "茶"}, {"新年快", "v", "樂"}, {"筆記型電", "b", "腦"}, {"對不", "g", "起"},
 	} {
 		s.send(proto.Request{Type: proto.Context, ContextEnabled: true})
 		for _, w := range c.left {

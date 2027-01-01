@@ -1566,8 +1566,7 @@ static bool render(zc_session *s, zc_snapshot *out) {
                 out->keys[out->count]=s->passive_menu && s->opt.table ? zc_table_label(s,j,out->count) :
                     j>=keyed && j-keyed<span ? keys[j-keyed] : '\1';
             out->notes[out->count]=s->menu[j].physical ? "原始按鍵" :
-                s->menu[j].custom ? "我的詞彙" :
-                s->suggestion && s->ahead.count && j==s->ahead.at ? NULL : s->menu[j].note; // Tab 這時收下補全
+                s->menu[j].custom ? "我的詞彙" : s->menu[j].note;
             out->labels[out->count]=label(s,s->menu[j]);
             out->ids[out->count]=palette(s) ? s->menu[j].id : j;
             out->items[out->count++] = s->menu[j].display ? s->menu[j].display : s->menu[j].word;

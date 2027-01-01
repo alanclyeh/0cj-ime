@@ -361,25 +361,31 @@ func TestZigenAheadLeavesWildcardAndQuick(t *testing.T) {
 }
 
 // 顯示中文補全提示時 Tab 收下補全，先猜的字不標 Tab，仍可用數字選。沒有提示時 Tab 收下第一個猜字。
-func TestZigenAheadYieldsTabToCompletion(t *testing.T) {
-	s := aheadSessionWith(t, "0c", "cangjie", ipcGuessAhead, map[string]float64{"日子": .05})
-	s.wantAhead("a", 0, "日|", "早|", "旦|", "晶|")
-	if s.last.Suggestion != "日子" {
-		t.Fatalf("補全提示 %q", s.last.Suggestion)
-	}
-	s.wantCommit("Tab", "日子")
-	s.typeKeys("a")
-	s.wantCommit("2", "早")
-	s.typeKeys("a")
-	if snap := s.key("Down"); snap.Suggestion != "" || snap.Candidates.Items[1].Note != "Tab" {
-		t.Errorf("移到猜字後 %q %+v", snap.Suggestion, snap.Candidates)
+// 猜字標了 Tab 就不提示補全；沒把握時 Tab 收下補全。
+func TestZigenAheadTabOrCompletion(t *testing.T) {
+	s := aheadSessionWith(t, "0c", "cangjie", ipcGuessAhead, map[string]float64{"日子": .05, "木瓜": .05})
+	s.wantAhead("a", 0, "日|", "早|Tab", "旦|", "晶|")
+	if s.last.Suggestion != "" {
+		t.Errorf("猜字有把握時提示 %q", s.last.Suggestion)
 	}
 	s.wantCommit("Tab", "早")
+	s.wantAhead("d", 0, "木|", "林|", "麥|", "麵|")
+	if s.last.Suggestion != "木瓜" {
+		t.Fatalf("猜字沒把握時補全提示 %q", s.last.Suggestion)
+	}
+	s.wantCommit("Tab", "木瓜")
+	s.typeKeys("d")
+	s.wantCommit("2", "林")
 	s.typeKeys("e")
 	if s.last.Suggestion != "" {
 		t.Errorf("只有猜字時不該有補全 %q", s.last.Suggestion)
 	}
 	s.wantCommit("Tab", "法")
+	// 關掉先猜字，補全不變。
+	off := aheadSessionWith(t, "0c", "cangjie", 0, map[string]float64{"日子": .05})
+	if off.typeKeys("a"); off.last.Suggestion != "日子" {
+		t.Errorf("關閉先猜字時補全提示 %q", off.last.Suggestion)
+	}
 }
 
 func TestZigenAheadSurvivesRandomKeys(t *testing.T) {

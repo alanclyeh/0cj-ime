@@ -142,13 +142,11 @@ func TestZigenCangjieRealTable(t *testing.T) {
 				on.press(proto.KeyEscape)
 				on.press(proto.KeyEscape)
 				if len(ahead) > 0 {
-					// 猜字沒把握、顯示中文補全提示時 Tab 收下補全。
-					want := ahead[0]
 					if snap := on.typeKeys(code); snap.Suggestion != "" {
-						want = snap.Suggestion
+						t.Errorf("%s 提示補全 %q", code, snap.Suggestion)
 					}
-					if snap := on.key("Tab"); snap.Commit != want {
-						t.Errorf("%s 按 Tab 送出 %q，應為 %s", code, snap.Commit, want)
+					if snap := on.key("Tab"); snap.Commit != ahead[0] {
+						t.Errorf("%s 按 Tab 送出 %q，應為 %s", code, snap.Commit, ahead[0])
 					}
 				}
 				off.press(proto.KeyEscape)

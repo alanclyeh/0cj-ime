@@ -360,26 +360,22 @@ func TestZigenAheadLeavesWildcardAndQuick(t *testing.T) {
 	same("quick", "", "d", "d", "Tab", "d", "c", "Down", " ", proto.KeyEnter)
 }
 
-// 猜字標了 Tab 就不提示補全；沒把握時 Tab 收下補全。
-func TestZigenAheadTabOrCompletion(t *testing.T) {
+// 一次只猜一個字：不論有沒有把握都不提示中文補全，Tab 收下第一個猜字。
+func TestZigenAheadWithoutCompletion(t *testing.T) {
 	s := aheadSessionWith(t, "0c", "cangjie", ipcGuessAhead, map[string]float64{"日子": .05, "木瓜": .05})
-	s.wantAhead("a", 0, "日|", "早|Tab", "旦|", "晶|")
-	if s.last.Suggestion != "" {
-		t.Errorf("猜字有把握時提示 %q", s.last.Suggestion)
+	for _, c := range []struct {
+		code, tab string
+		want      []string
+	}{
+		{"a", "早", []string{"日|", "早|Tab", "旦|", "晶|"}},
+		{"d", "林", []string{"木|", "林|", "麥|", "麵|"}},
+	} {
+		s.wantAhead(c.code, 0, c.want...)
+		if s.last.Suggestion != "" {
+			t.Errorf("%s 提示補全 %q", c.code, s.last.Suggestion)
+		}
+		s.wantCommit("Tab", c.tab)
 	}
-	s.wantCommit("Tab", "早")
-	s.wantAhead("d", 0, "木|", "林|", "麥|", "麵|")
-	if s.last.Suggestion != "木瓜" {
-		t.Fatalf("猜字沒把握時補全提示 %q", s.last.Suggestion)
-	}
-	s.wantCommit("Tab", "木瓜")
-	s.typeKeys("d")
-	s.wantCommit("2", "林")
-	s.typeKeys("e")
-	if s.last.Suggestion != "" {
-		t.Errorf("只有猜字時不該有補全 %q", s.last.Suggestion)
-	}
-	s.wantCommit("Tab", "法")
 	// 關掉先猜字，補全不變。
 	off := aheadSessionWith(t, "0c", "cangjie", 0, map[string]float64{"日子": .05})
 	if off.typeKeys("a"); off.last.Suggestion != "日子" {

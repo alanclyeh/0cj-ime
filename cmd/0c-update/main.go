@@ -113,7 +113,7 @@ func listSettings(w io.Writer, r settings.Report, path string) {
 		guess, _ := s.Value("guess-auto-commit")
 		fmt.Fprintf(w, "guess-auto-commit=%s（打錯字根、列出猜測後，打下一個字就送出反白的字；on 時碼打滿沒有字就直接列出猜測；速成不適用）\n", guess)
 		ahead, _ := s.Value("guess-ahead")
-		fmt.Fprintf(w, "guess-ahead=%s（倉頡還沒打完就先列出最多三個字，按數字選，或按 Tab 選第一個）\n", ahead)
+		fmt.Fprintf(w, "guess-ahead=%s（倉頡還沒打完就先列出最多三個字，按數字選或按 Tab 選第一個，不提示中文補全）\n", ahead)
 	}
 	cjkSpace, _ := s.Value("cjk-latin-space")
 	fmt.Fprintf(w, "cjk-latin-space=%s（自動加空格：off 不補；on 送出時在中文字和英文字母相連處補半形空格，例如「用Python寫」送出「用 Python 寫」，數字旁不補；all 數字旁也補，例如「第2版」送出「第 2 版」、「有50%%的人」送出「有 50%% 的人」。已有空格與標點旁不補，也不跟前面已送出的字補；數字要在組字裡打才補得到；「我的片語」照原樣送出）\n", cjkSpace)

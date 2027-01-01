@@ -1147,7 +1147,7 @@ func specsOn(goos string) []spec {
 	out = append(out, spec{"zhuyin-error-hint", "打錯注音時提示", zhuyinErrorHintDescription(goos), "on", []string{"on", "off"},
 		func(s Settings) string { return onOff(s.ZhuyinErrorHint) }})
 	if product.Zigen {
-		out = append(out, spec{"guess-ahead", "打到一半先猜字", "倉頡還沒打完就先列出最多三個字，按數字選，或按 Tab 選第一個。", "off", []string{"on", "off"},
+		out = append(out, spec{"guess-ahead", "打到一半先猜字", "倉頡還沒打完就先列出最多三個字，按數字選或按 Tab 選第一個，不提示中文補全。", "off", []string{"on", "off"},
 			func(s Settings) string { return onOff(s.GuessAhead) }})
 	}
 	// #319：同上放在最後；設定程式排在「中英切換鍵」下面。

@@ -458,7 +458,7 @@ const char *zc_root_title(const zc_session *s) { return opens_emoji(s) ? "Tab �
 
 // 組字區顯示的是字根，Tab 提示要包含這次要送出的整段文字。行列簡碼、萬用字元、猜測及符號不提示。
 bool zc_cangjie_suggest(zc_session *s) {
-    if (s->ahead.count && s->menu[s->ahead.at].note) return true; // 有把握的猜字先用 Tab
+    if (guesses_ahead(s)) return true; // 先猜字一次只猜一個字，Tab 收猜字
     if (!s->py_n || !s->passive_menu || s->root_quick || !exact(s) || symbol_start(s) ||
         s->menu[s->highlight].note) return true;
     const char *word=s->menu[s->highlight].word;

@@ -29,11 +29,14 @@ var aheadCodes = map[rune][]string{
 	// vb 有對應的字、更長的字和差一碼的字，「呢」兩種都是。vn 只有更長的字，也沒有差一碼的字。
 	'吧': {"vb"}, '呢': {"vbk"}, '嗎': {"vbkk"}, '啊': {"vc"}, '齉': {"xnhhh"},
 	'肉': {"obo"},
+	// p 有兩個剛好對應的字。
+	'心': {"p"}, '忄': {"p"}, '必': {"pff"},
 }
 
 var aheadProbs = map[string]float64{
 	"木": 4e-3, "麵": 1e-3, "杏": 5e-4, "林": 3e-3, "麥": 2e-3, "禾": 1e-3, "法": 6e-3, "江": 2e-3, "河": 1.5e-3, "湖": 5e-4,
 	"日": 1e-3, "旦": 1e-4, "早": 9e-3, "晶": 1e-4, "謝": 1e-3, "言": 1e-4, "★": 1e-1, "〡": 1e-1, "。": 1e-1, "※": 1e-1, "牛": 1e-3, "吧": 1e-4, "呢": 1e-3, "嗎": 2e-4, "啊": 5e-3, "齉": 1e-5, "肉": 1e-3,
+	"心": 3e-3, "忄": 1e-3, "必": 2e-3,
 }
 
 func aheadSession(t *testing.T, preset, kind string, flags int, style ...int) *sessionBox {
@@ -50,7 +53,8 @@ func aheadSessionWith(t *testing.T, preset, kind string, flags int, phrases map[
 		words = append(words, lexicon.Entry{Surface: w})
 		sys.SetUni(w, p)
 	}
-	sys.SetBi("肉", "麵", .5)
+	sys.SetBi("肉", "麵", .3)
+	sys.SetBi("肉", "忄", .3)
 	for w, p := range phrases {
 		sys.SetUni(w, p)
 	}
@@ -206,6 +210,12 @@ func TestZigenAheadFollowsContext(t *testing.T) {
 	if s.last.Notices != nil {
 		t.Errorf("收下猜字後提示 %q", s.last.Notices)
 	}
+	// 剛好對應的字有兩個時，Tab 也看前文，空白照固定順序。
+	s.send(proto.Request{Type: proto.Context, On: true, ContextID: s.last.ContextID})
+	s.confirmCode("zxab", "。")
+	s.afterBeef()
+	s.wantAhead("p", 0, "心|", "忄|", "必|")
+	s.wantCommit("Tab", "忄")
 	// 換句後照字頻。
 	s.send(proto.Request{Type: proto.Context, On: true, ContextID: s.last.ContextID})
 	s.confirmCode("zxab", "。")

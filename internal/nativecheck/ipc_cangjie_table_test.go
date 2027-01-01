@@ -142,9 +142,13 @@ func TestZigenCangjieRealTable(t *testing.T) {
 				on.press(proto.KeyEscape)
 				on.press(proto.KeyEscape)
 				if len(ahead) > 0 {
-					on.typeKeys(code)
-					if snap := on.key("Tab"); snap.Commit != ahead[0] {
-						t.Errorf("%s 按 Tab 送出 %q，應為 %s", code, snap.Commit, ahead[0])
+					// 顯示中文補全提示時 Tab 收下補全。
+					want := ahead[0]
+					if snap := on.typeKeys(code); snap.Suggestion != "" {
+						want = snap.Suggestion
+					}
+					if snap := on.key("Tab"); snap.Commit != want {
+						t.Errorf("%s 按 Tab 送出 %q，應為 %s", code, snap.Commit, want)
 					}
 				}
 				off.press(proto.KeyEscape)
@@ -229,5 +233,45 @@ func TestZigenCangjieRealLatency(t *testing.T) {
 		for n := 1; n <= 5; n++ {
 			show(fmt.Sprintf("第 %d 碼", n), by[n])
 		}
+	}
+}
+
+// 逐字送出、外殼確認過前文後，第一個猜字是 want 而且標示 Tab；取消重打也一樣。
+func TestZigenCangjieRealContext(t *testing.T) {
+	data, codes := cangjieData(t)
+	codeOf := func(word string) string {
+		best := ""
+		for code, words := range codes {
+			if words[word] && code[0] != 'z' && (best == "" || code < best) {
+				best = code
+			}
+		}
+		return best
+	}
+	s := realCangjie(t, data, ipcGuessAhead)
+	for _, c := range []struct{ left, code, want string }{
+		{"打電", "y", "話"}, {"台北車", "y", "站"}, {"牛肉", "d", "麵"}, {"珍珠奶", "t", "茶"}, {"新年快", "v", "樂"}, {"筆記型電", "b", "腦"},
+	} {
+		s.send(proto.Request{Type: proto.Context, ContextEnabled: true})
+		for _, w := range c.left {
+			code := codeOf(string(w))
+			at := slices.Index(itemTexts(s.typeKeys(code)), string(w))
+			if at < 0 {
+				t.Fatalf("%s 沒有列出 %c", code, w)
+			}
+			s.send(proto.Request{Type: proto.Select, Index: at})
+			s.confirm()
+		}
+		for range 3 {
+			snap := s.typeKeys(c.code)
+			at := slices.IndexFunc(snap.Candidates.Items, func(it proto.CandidateItem) bool { return it.Note == "Tab" })
+			if at < 0 || snap.Candidates.Items[at].Text != c.want {
+				t.Errorf("%s＋%s：%q，補全 %q", c.left, c.code, itemTexts(snap), snap.Suggestion)
+			}
+			s.press(proto.KeyEscape)
+		}
+		s.typeKeys(c.code)
+		s.wantCommit("Tab", c.want)
+		s.press(",") // 換句
 	}
 }

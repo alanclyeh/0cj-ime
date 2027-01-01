@@ -242,3 +242,30 @@ func TestZigenGuessAutoCommit(t *testing.T) {
 		}
 	}
 }
+
+func TestZigenGuessAhead(t *testing.T) {
+	path := filepath.Join(t.TempDir(), FileName)
+	for _, c := range []struct{ raw, want string }{{"true", "on"}, {"false", "off"}, {`"on"`, "off"}, {"1", "off"}} {
+		if err := os.WriteFile(path, []byte(`{"schema":1,"guess_ahead":`+c.raw+`}`), 0600); err != nil {
+			t.Fatal(err)
+		}
+		s, err := Load(path)
+		if got, _ := s.Value("guess-ahead"); err != nil || got != c.want {
+			t.Fatalf("%s 讀成 %q %v", c.raw, got, err)
+		}
+		if err := Save(path, s); err != nil {
+			t.Fatal(err)
+		}
+		if b, _ := os.ReadFile(path); c.raw != "false" && !strings.Contains(string(b), `"guess_ahead": `+c.raw) {
+			t.Errorf("存檔後沒有保留 %s：%s", c.raw, b)
+		}
+	}
+	s := Default()
+	if got, _ := s.Value("guess-ahead"); got != "off" {
+		t.Errorf("預設 %q", got)
+	}
+	var se *SetError
+	if err := s.Set("guess-ahead", "yes"); !errors.As(err, &se) || se.Code != CodeInvalidValue {
+		t.Errorf("yes：%v", err)
+	}
+}

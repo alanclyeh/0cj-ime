@@ -349,4 +349,7 @@ func TestZigenGuessAheadContract(t *testing.T) {
 	if o, err := parseSetArgs([]string{"guess-ahead", "on", "-apply"}); err != nil || len(o.pairs) != 1 {
 		t.Errorf("%+v %v", o, err)
 	}
+	if values, ok := statusMap(basePath(), "", modelStatusDial(nil, true))["settings"].(map[string]any); !ok || values["guess_ahead"] != false {
+		t.Errorf("status：%v", values["guess_ahead"])
+	}
 }

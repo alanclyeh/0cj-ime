@@ -10,10 +10,12 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/0c-biggo/0c-ime/bridge/ipc"
 	"github.com/0c-biggo/0c-ime/core/inputstyle"
 	"github.com/0c-biggo/0c-ime/core/lexicon"
 	"github.com/0c-biggo/0c-ime/core/lm"
 	"github.com/0c-biggo/0c-ime/core/proto"
+	"github.com/0c-biggo/0c-ime/internal/product"
 	"github.com/0c-biggo/0c-ime/internal/zigen"
 )
 
@@ -438,5 +440,45 @@ func TestZigenAheadAfterCancel(t *testing.T) {
 			}
 			s.press(cancel)
 		}
+	}
+}
+
+// 私密輸入框與關掉依前文選字時，猜字照字頻，不看前文。
+func TestZigenAheadWithoutContext(t *testing.T) {
+	none := []string{"木", "林", "麥", "麵"}
+	s := aheadSession(t, "0c", "cangjie", ipcGuessAhead)
+	s.afterBeef()
+	if got := itemTexts(s.send(proto.Request{Type: proto.Key, Key: "d", Private: true})); !slices.Equal(got, none) {
+		t.Errorf("私密輸入框 %q", got)
+	}
+	s = aheadSession(t, "0c", "cangjie", ipcGuessAhead, ipcDocumentContextOff)
+	s.send(proto.Request{Type: proto.Context, ContextEnabled: true})
+	for _, w := range []struct{ code, text string }{{"hq", "牛"}, {"obo", "肉"}} {
+		s.typeKeys(w.code)
+		s.wantCommit(" ", w.text)
+	}
+	if got := itemTexts(s.key("d")); !slices.Equal(got, none) {
+		t.Errorf("關掉依前文選字 %q", got)
+	}
+}
+
+// settings.json 的 guess_ahead 會傳到引擎，並由 health 回報。
+func TestZigenAheadSetting(t *testing.T) {
+	for _, c := range []struct{ field, want string }{
+		{`,"guess_ahead":true`, "true"}, {`,"guess_ahead":false`, "false"}, {"", "false"}, {`,"guess_ahead":1`, "false"},
+	} {
+		root := hostDir(t)
+		hostSettings(t, root, []byte(`{"selection":"statistical"`+c.field+`}`))
+		h := runHost(t, nativeHost(t), root, quickPack(t, quickWords()))
+		r := exchange(t, h.c, ipc.Envelope{Op: ipc.OpOpen, Kind: "cangjie"})
+		if snap := h.keys(r.Session, "y", "r"); product.Zigen && (snap.Candidates != nil) != (c.want == "true") {
+			t.Errorf("%s：候選 %+v", c.field, snap.Candidates)
+		}
+		if got, ok := h.op("health").Info["guess_ahead"]; (ok || product.Zigen) && got != c.want {
+			t.Errorf("%s：health %q，應為 %q", c.field, got, c.want)
+		}
+		h.keys(r.Session, "Escape")
+		h.op("drain")
+		h.wait()
 	}
 }

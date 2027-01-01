@@ -360,7 +360,6 @@ func TestZigenAheadLeavesWildcardAndQuick(t *testing.T) {
 	same("quick", "", "d", "d", "Tab", "d", "c", "Down", " ", proto.KeyEnter)
 }
 
-// 顯示中文補全提示時 Tab 收下補全，先猜的字不標 Tab，仍可用數字選。沒有提示時 Tab 收下第一個猜字。
 // 猜字標了 Tab 就不提示補全；沒把握時 Tab 收下補全。
 func TestZigenAheadTabOrCompletion(t *testing.T) {
 	s := aheadSessionWith(t, "0c", "cangjie", ipcGuessAhead, map[string]float64{"日子": .05, "木瓜": .05})

@@ -38,6 +38,7 @@ void zc_close_menu(zc_session *s) {
     } else free_items(s->menu,s->options);
     s->split=0;
     s->passive_menu=false;
+    memset(&s->ahead,0,sizeof(s->ahead));
     s->options = s->highlight = 0;
     s->menu_kind = NORMAL_MENU;
 }
@@ -1555,7 +1556,7 @@ static bool render(zc_session *s, zc_snapshot *out) {
         if (size>ZC_PAGE_MAX) return false;
         out->pages=(s->options+size-1)/size;
         out->page=s->highlight/size;
-        out->highlight=out->preview || out->auto_listed || zc_table_waiting(s) ? -1 : (int)(s->highlight%size);
+        out->highlight=out->preview || out->auto_listed || zc_table_waiting(s) || s->ahead.unselected ? -1 : (int)(s->highlight%size);
         out->first_id=out->page*size;
         // 自動列出的候選標數字，字母仍要打注音或字根。
         const char *keys=s->passive_menu && !s->opt.table ? "1234567890" : s->keys;
@@ -1565,7 +1566,8 @@ static bool render(zc_session *s, zc_snapshot *out) {
                 out->keys[out->count]=s->passive_menu && s->opt.table ? zc_table_label(s,j,out->count) :
                     j>=keyed && j-keyed<span ? keys[j-keyed] : '\1';
             out->notes[out->count]=s->menu[j].physical ? "原始按鍵" :
-                s->menu[j].custom ? "我的詞彙" : s->menu[j].note;
+                s->menu[j].custom ? "我的詞彙" :
+                s->suggestion && s->ahead.count && j==s->ahead.at ? NULL : s->menu[j].note; // Tab 這時收下補全
             out->labels[out->count]=label(s,s->menu[j]);
             out->ids[out->count]=palette(s) ? s->menu[j].id : j;
             out->items[out->count++] = s->menu[j].display ? s->menu[j].display : s->menu[j].word;

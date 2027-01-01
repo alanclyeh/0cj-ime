@@ -38,6 +38,7 @@
     candidateGroups: [
       { title: '全部輸入法', keys: ['candidate-layout', 'candidate-size', 'style-page-size', 'zhuyin-error-hint', 'document-context', 'chinese-completion', 'personal-learning', 'double-backspace', 'guess-auto-commit', 'style-candidate-space', 'style-candidate-navigation'] },
       { title: '倉頡、速成', keys: ['selection-keys'] },
+      { title: '只有倉頡', keys: ['guess-ahead'] },
       { title: '只有速成', keys: ['space-selects', 'candidate-cursor', 'advance-after-select', 'esc-clear', 'style-tab', 'style-up', 'style-candidate-tab', 'style-candidate-enter'] },
     ],
     keyboardGroups: [{ title: '大易', keys: ['dayi-keys'] }], // 「鍵盤與符號」頁多出來的

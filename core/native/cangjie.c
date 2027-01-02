@@ -241,11 +241,15 @@ static bool symbol_code(const zc_table *t, const char *code) {
     return t ? strpbrk(code,t->symbols)!=NULL : *code=='z' || !strncmp(code,"yyy",3);
 }
 
-static bool is_character(const guess *g) {
-    const char *p=g->entry.surface;
+// 部首、蘇州碼子與「々」不算，0x3007 是「〇」。
+static bool ideograph(zc_entry e) {
+    const char *p=e.surface;
     uint32_t c;
-    return !symbol_code(NULL,g->code.text) &&
-        zc_next_scalar(&p,p+g->entry.bytes,&c) && zc_is_han(c);
+    return zc_next_scalar(&p,p+e.bytes,&c) && (c>=0x3400 || c==0x3007) && zc_is_han(c);
+}
+
+static bool is_character(const guess *g) {
+    return !symbol_code(NULL,g->code.text) && ideograph(g->entry);
 }
 
 static bool find_ahead(zc_session *s, guess_list *list) {

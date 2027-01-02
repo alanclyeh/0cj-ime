@@ -31,12 +31,17 @@ var aheadCodes = map[rune][]string{
 	'肉': {"obo"},
 	// p 有兩個剛好對應的字。
 	'心': {"p"}, '忄': {"p"}, '必': {"pff"},
+	// ks 有四個剛好對應的字、四個更長的字和五個差一碼的字，超過一頁。⺀、々 是部首與符號，不猜。
+	'甲': {"ks"}, '乙': {"ks"}, '丙': {"ks"}, '丁': {"ks"}, '戊': {"ksf"}, '己': {"ksg"}, '庚': {"ksi"}, '辛': {"kst"},
+	'壬': {"kt"}, '癸': {"ku"}, '子': {"kf"}, '丑': {"kg"}, '寅': {"ki"}, '⺀': {"ksu"}, '々': {"ksk"},
 }
 
 var aheadProbs = map[string]float64{
 	"木": 4e-3, "麵": 1e-3, "杏": 5e-4, "林": 3e-3, "麥": 2e-3, "禾": 1e-3, "法": 6e-3, "江": 2e-3, "河": 1.5e-3, "湖": 5e-4,
 	"日": 1e-3, "旦": 1e-4, "早": 9e-3, "晶": 1e-4, "謝": 1e-3, "言": 1e-4, "★": 1e-1, "〡": 1e-1, "。": 1e-1, "※": 1e-1, "牛": 1e-3, "吧": 1e-4, "呢": 1e-3, "嗎": 2e-4, "啊": 5e-3, "齉": 1e-5, "肉": 1e-3,
 	"心": 3e-3, "忄": 1e-3, "必": 2e-3,
+	"甲": 9e-4, "乙": 8e-4, "丙": 7e-4, "丁": 6e-4, "戊": 2e-3, "己": 1e-3, "庚": 9e-4, "辛": 8e-4,
+	"壬": 5e-4, "癸": 4e-4, "子": 3e-4, "丑": 2e-4, "寅": 1e-4, "⺀": 1e-1, "々": 1e-1,
 }
 
 func aheadSession(t *testing.T, preset, kind string, flags int, style ...int) *sessionBox {
@@ -371,6 +376,108 @@ func TestZigenAheadLeavesWildcardAndQuick(t *testing.T) {
 	}
 	same("cangjie", "d", "*", "Tab", "c", "Tab", proto.KeyBackspace, "Down", " ")
 	same("quick", "", "d", "d", "Tab", "d", "c", "Down", " ", proto.KeyEnter)
+}
+
+// 行列、大易、靈米與匯入的碼表開啟時也不變。
+func TestZigenAheadLeavesTables(t *testing.T) {
+	for kind, open := range map[string]func(t *testing.T, flags int) *sessionBox{
+		"array": func(t *testing.T, flags int) *sessionBox { return builtinSession(t, "array", "0c", flags) },
+		"dayi":  func(t *testing.T, flags int) *sessionBox { return builtinSession(t, "dayi", "0c", flags) },
+		"lingmi": func(t *testing.T, flags int) *sessionBox {
+			return tableSession(t, "lingmi", "0c", flags, defaultTable())
+		},
+		"table": func(t *testing.T, flags int) *sessionBox {
+			return tableSession(t, "table", "0c", flags, defaultTable())
+		},
+	} {
+		t.Run(kind, func(t *testing.T) {
+			on, off := open(t, ipcGuessAhead), open(t, 0)
+			for _, k := range []string{"a", "Tab", "b", "Tab", " ", "b", "a", "Tab", "1", proto.KeyBackspace, "a", "Down", "Tab", " ", "a", "b", ","} {
+				a, b := on.key(k), off.key(k)
+				a.Revision, b.Revision = 0, 0
+				if !reflect.DeepEqual(a, b) {
+					t.Fatalf("按 %q：%+v %+v，關閉時 %+v %+v", k, a, a.Candidates, b, b.Candidates)
+				}
+			}
+		})
+	}
+}
+
+// 符號碼不先猜，打完的碼按 Tab 送出對應的符號，和空白相同。
+func TestZigenAheadSymbolCodes(t *testing.T) {
+	s := aheadSession(t, "0c", "cangjie", ipcGuessAhead)
+	for _, code := range []string{"z", "zx", "yyy"} {
+		if snap := s.typeKeys(code); snap.Candidates != nil {
+			t.Errorf("%s 列出 %q", code, itemTexts(snap))
+		}
+		if snap := s.key("Tab"); snap.Commit != "" || !s.composing() {
+			t.Errorf("%s 按 Tab：%+v", code, snap)
+		}
+		s.clearCode()
+	}
+	for code, want := range map[string]string{"zxab": "。", "yyyab": "★", "yyyac": "〡"} {
+		for _, k := range []string{"Tab", " "} {
+			s.typeKeys(code)
+			s.wantCommit(k, want)
+		}
+	}
+}
+
+// 候選超過一頁時，翻頁後 Tab 仍送出最可能的字，編號照該頁。
+func TestZigenAheadPages(t *testing.T) {
+	s := aheadSession(t, "0c", "cangjie", ipcGuessAhead)
+	s.wantAhead("ks", 0, "甲|", "乙|", "丙|", "丁|", "戊|", "己|", "庚|",
+		"⺀|猜測", "々|猜測", "辛|猜測", "壬|猜測", "癸|猜測", "子|猜測", "丑|猜測", "寅|猜測")
+	s.clearCode()
+	for _, c := range []struct{ key, want string }{{"Tab", "戊"}, {"5", "寅"}} {
+		s.typeKeys("ks")
+		if snap := s.key("PageDown"); snap.Candidates == nil || !slices.Equal(itemTexts(snap), []string{"壬", "癸", "子", "丑", "寅"}) {
+			t.Fatalf("第二頁 %+v", snap.Candidates)
+		}
+		s.wantCommit(c.key, c.want)
+	}
+}
+
+// 只有先猜的字時可以用滑鼠點選。沒有那個編號時不送字，候選還在。
+func TestZigenAheadSelectWithoutWord(t *testing.T) {
+	s := aheadSession(t, "0c", "cangjie", ipcGuessAhead)
+	s.typeKeys("e")
+	if snap := s.send(proto.Request{Type: proto.Select, Index: 1}); snap.Commit != "江" || s.composing() {
+		t.Errorf("點選第二個：%+v", snap)
+	}
+	s.typeKeys("e")
+	for _, k := range []string{"4", "0"} {
+		if snap := s.key(k); snap.Commit != "" || snap.Text() != "水" || !snap.Handled || !slices.Equal(itemTexts(snap), []string{"法", "江", "河"}) {
+			t.Errorf("按 %s：%+v %+v", k, snap, snap.Candidates)
+		}
+	}
+	s.wantCommit("Tab", "法")
+}
+
+func TestZigenAheadSimplified(t *testing.T) {
+	s := aheadSession(t, "0c", "cangjie", ipcGuessAhead)
+	s.send(proto.Request{Type: proto.OutputSimplified, On: true})
+	s.afterBeef()
+	s.typeKeys("d")
+	s.wantCommit("Tab", "面")
+}
+
+// 連按兩次 Backspace 清除整個碼；自動送出猜測後，只清新的碼，不刪剛送出的字。
+func TestZigenAheadWithDoubleBackspace(t *testing.T) {
+	guessCommit(t, true)
+	s := aheadSession(t, "0c", "cangjie", ipcGuessAhead|ipcDoubleBackspace)
+	s.typeKeys("dab")
+	s.erase("木日", true)
+	if got := itemTexts(s.last); !slices.Equal(got, []string{"麵"}) {
+		t.Errorf("刪一碼後的候選 %q", got)
+	}
+	s.erase("", true)
+	s.erase("", true)
+	s.erase("", false)
+	s.typeKeys("yrhhx")
+	s.wantNext("d", "木")
+	s.erase("", true)
+	s.erase("", true)
 }
 
 // 一次只猜一個字：不論有沒有把握都不提示中文補全，Tab 收下最可能的字，剛好對應的字也算在內。

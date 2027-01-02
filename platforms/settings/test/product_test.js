@@ -43,3 +43,9 @@ test('命令列範例可以照貼：macOS、Windows 寫路徑，Linux 寫名稱'
   assert.strictEqual(window.ZcCommand('0c-update', '/home/me/.local/bin/0c-update', 'linux/x86_64'), '0c-update');
   assert.strictEqual(window.ZcCommand('0c-update', null, 'macos/aarch64'), '0c-update');
 });
+
+test('「只有倉頡」那一組只有靈犀字根有', () => {
+  const [zhuyin, zigen] = [window.ZcProduct(null), window.ZcProduct({ id: '0c-zigen' })];
+  assert.ok(zigen.candidateGroups.some(g => g.title === '只有倉頡' && g.keys.includes('guess-ahead')));
+  assert.ok(!/guess-ahead/.test(JSON.stringify(zhuyin)));
+});

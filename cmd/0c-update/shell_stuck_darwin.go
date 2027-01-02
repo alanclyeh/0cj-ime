@@ -37,7 +37,7 @@ func probeHelper(apps ...string) string {
 		if app == "" {
 			continue
 		}
-		exe := filepath.Join(app, product.MacExecutable)
+		exe := update.MacShell(app)
 		if b, err := os.ReadFile(exe); err == nil && helperProbes(b) {
 			return exe
 		}
@@ -75,15 +75,15 @@ func retireStuckMacShell(helper string, eligible func(uiProcess) bool) (uiProces
 	}
 	p, ok := retireStuckShell(macStuckControl(helper), shells)
 	if ok {
-		fmt.Println(product.Title + "的輸入法程式沒有回應（按鍵已經無法送到它），已將它結束；下一次切換到" + product.Title + "或開始打字時會重新啟動。")
+		fmt.Println(product.Name + "的輸入法程式沒有回應（按鍵已經無法送到它），已將它結束；下一次切換到" + product.Methods + "或開始打字時會重新啟動。")
 	} else if p.PID != 0 {
-		fmt.Fprintf(os.Stderr, "0c-update: 輸入法程式（PID %d）沒有回應，也無法結束\n", p.PID)
+		fmt.Fprintf(os.Stderr, product.ID+"-update: 輸入法程式（PID %d）沒有回應，也無法結束\n", p.PID)
 	}
 	return p, ok
 }
 
 // releaseStrandedComposition 給 prepareMacInstall：引擎有組字、很久沒收到按鍵，而唯一的輸入法程式已經沒有回應時，
-// 結束它並等引擎收掉它留下的組字（連線斷開時引擎關閉它的 session）。app 是要安裝的套件裡的 App。
+// 結束它並等引擎收掉它留下的組字（連線斷開時引擎關閉它的 session）。app 是要安裝的套件裡的 0c.app。
 func releaseStrandedComposition(app string) func(autoupdate.Dialer) bool {
 	return func(dial autoupdate.Dialer) bool {
 		e, running, err := macEngineStatus(dial)

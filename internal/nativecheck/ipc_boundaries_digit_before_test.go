@@ -23,8 +23,6 @@ const (
 	ipcBoundaryScorer     = 1 << 20
 	ipcNoDigitContext     = 1 << 21
 	ipcDocumentContextOff = 1 << 22
-	ipcCangjieGuess       = 1 << 24
-	ipcCompletionOff      = 1 << 25
 )
 
 func scoringBox(t *testing.T, words sessionWords, flags, style int) *sessionBox {

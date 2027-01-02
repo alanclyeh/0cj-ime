@@ -14,9 +14,9 @@ call "%VS%\VC\Auxiliary\Build\vcvars64.bat" >nul || exit /b 1
 if not exist "%OUT%" mkdir "%OUT%" || exit /b 1
 pushd "%OUT%" || exit /b 1
 set FLAGS=/nologo /O2 /std:c17 /experimental:c11atomics /MT /utf-8 /W3 /we4013 /we4312 /D_CRT_SECURE_NO_WARNINGS /DYYJSON_DISABLE_UTILS=1 /DYYJSON_DISABLE_INCR_READER=1
-set FLAGS=%FLAGS% /I"%ROOT%\internal\nativeipc" /I"%CORE%" /I"%HOST%" /I"%ROOT%\internal\nativedata" /I"%ROOT%\internal\nativeuser" /I.
+set FLAGS=%FLAGS% /I"%ROOT%\internal\nativeipc" /I"%CORE%" /I"%HOST%" /I"%ROOT%\internal\nativedata" /I"%ROOT%\internal\nativeuser" /I"%ROOT%\internal\product" /I.
+if "%ZC_PRODUCT%"=="zigen" set FLAGS=%FLAGS% /DZC_PRODUCT_ZIGEN
 powershell.exe -NoProfile -Command "$lines=foreach($line in Get-Content -Encoding utf8 -LiteralPath ($env:ROOT+'\core\english\alnum.tsv')){if($line -cmatch '^([a-z0-9]+)\s+(literal|keys)(?:\s|$)'){$tag=if($Matches[2] -eq 'keys'){'KEYS'}else{'TOKEN'};'{'+[char]34+$Matches[1]+[char]34+','+$tag+'},'}elseif($line -and !$line.StartsWith('#')){throw 'invalid alnum.tsv'}};Set-Content -LiteralPath alnum.inc -Value $lines -Encoding ascii" || goto fail
-powershell.exe -NoProfile -Command "$q=[char]34;$lines=foreach($line in [IO.File]::ReadLines($env:ROOT+'\core\cangjie\cj3.tsv')){if($line -cmatch '^([a-z]{1,5})\t([^'+$q+'\\]{1,2})(\tr)?$'){'{'+$q+$Matches[1]+$q+','+$q+$Matches[2]+$q+','+[int]($Matches.Count -eq 4)+'},'}elseif($line -and !$line.StartsWith('#')){throw 'invalid cj3.tsv'}};[IO.File]::WriteAllLines((Join-Path $PWD 'cangjie.inc'),[string[]]$lines)" || goto fail
 if defined TABLE (
     copy /y "%TABLE%" zhconv.inc >nul || goto fail
 ) else (
@@ -26,7 +26,7 @@ if not exist obj mkdir obj || goto fail
 cl %FLAGS% /Foobj\ /c "%CORE%\*.c" "%ROOT%\internal\nativedata\*.c" "%ROOT%\internal\nativeuser\*.c" "%CORE%\third_party\yyjson\yyjson.c" "%HOST%\worker.c" "%HOST%\process_windows.c" "%HOST%\package.c" "%HOST%\digest.c" "%HOST%\supervisor.c" || goto fail
 if not exist ipcobj mkdir ipcobj || goto fail
 set "IPC=%ROOT%\internal\nativeipc"
-cl %FLAGS% /Foipcobj\ /c "%IPC%\api.c" "%IPC%\ipc.c" "%IPC%\pipes.c" "%IPC%\request.c" "%IPC%\service.c" "%IPC%\settings.c" "%IPC%\snapshot.c" "%IPC%\vocab*.c" || goto fail
+cl %FLAGS% /Foipcobj\ /c "%IPC%\api.c" "%IPC%\ipc.c" "%IPC%\pipes.c" "%IPC%\request.c" "%IPC%\service.c" "%IPC%\settings.c" "%IPC%\snapshot.c" "%IPC%\table.c" "%IPC%\vocab*.c" || goto fail
 lib /nologo /out:native.lib obj\*.obj ipcobj\*.obj || goto fail
 set "SERVER=%ROOT%\cmd\0c-server\native"
 set SERVERFLAGS=

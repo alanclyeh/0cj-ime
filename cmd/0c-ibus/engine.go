@@ -12,6 +12,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/0c-biggo/0c-ime/core/proto"
+	"github.com/0c-biggo/0c-ime/internal/product"
 	"github.com/godbus/dbus/v5"
 )
 
@@ -48,7 +49,7 @@ const (
 	keyISOLeftTab  = 0xfe20
 	keySpace       = 0x20
 	modifiedMask   = maskControl | maskMod1 | maskMod4 | maskSuper | maskHyper | maskMeta
-	settingsLabel  = "⚙ 靈犀注音設定"
+	settingsLabel  = "⚙ " + product.Settings
 	vocabLabel     = "我的詞彙…"
 	propInputMode  = "InputMode"
 	propSettings   = "settings"
@@ -259,7 +260,11 @@ type engine struct {
 	left    shiftTap
 	context documentContext
 	active  bool
+	title   string // 靈犀字根的輸入法名稱；注音是空字串
+	noTable string // 碼表由使用者匯入的種類打不出字時的說明；其他是空字串
 
+	// #477 選單事件不帶修飾鍵，沿用同一欄位最近一次按鍵觀察到的狀態。
+	locked, justUnlocked bool
 	caps, purpose, hints uint32
 	surrounding          docText
 
@@ -273,7 +278,11 @@ type engine struct {
 	table     []string
 	tableAt   int
 	ids       []int // 目前候選頁的候選 ID
+	preview   bool
 	english   bool
+
+	unavailable bool // 頂列已經寫「無法使用」；下一次成功的快照改回來
+	warned      bool // 這次切過來已經在輸入框旁說明過 noTable
 }
 
 func (e *engine) private() bool {
@@ -312,9 +321,28 @@ func (e *engine) emit(signal string, args ...interface{}) {
 	e.svc.signal(e.path, ifaceEngine+"."+signal, args...)
 }
 
+func (e *engine) previewID(keycode, state uint32) (int, bool) {
+	// IBus 用 evdev 鍵碼，數字列 1–0 是 2–11。只看實體鍵，避免把其他配置的 @ 當成 Shift＋2。
+	if !e.preview || state&(maskShift|modifiedMask|maskMod3|maskMod5|maskRelease) != maskShift ||
+		keycode < 2 || keycode > 11 || int(keycode-2) >= len(e.ids) {
+		return 0, false
+	}
+	return e.ids[keycode-2], true
+}
+
 func (e *engine) processKey(keyval, keycode, state uint32) bool {
 	e.state()
 	release := state&maskRelease != 0
+	if !release {
+		e.locked = state&maskLock != 0
+		if keyval == keyCapsLock {
+			e.locked = !e.locked
+		}
+		// XKB 回讀已解除，但解除前已排隊的鍵仍可能帶 Lock。看到新狀態、使用者重按或換欄位才恢復同步。
+		if !e.locked || keyval == keyCapsLock {
+			e.justUnlocked = false
+		}
+	}
 	modified := state&modifiedMask != 0
 	// 另一側 Shift 還按著（左右同時按）也不算單按。
 	now := e.svc.now()
@@ -336,6 +364,7 @@ func (e *engine) processKey(keyval, keycode, state uint32) bool {
 			enabled = k.left
 		}
 		if enabled && held.within(k.tap) {
+			e.locked = state&maskLock != 0
 			e.toggleMode()
 		}
 		// 切換了也不吃掉放開（同 ibus-chewing、RIME、Fcitx5 的 AltTriggerKeys）：GNOME Wayland 下 VS Code 等
@@ -354,10 +383,8 @@ func (e *engine) processKey(keyval, keycode, state uint32) bool {
 	}
 	// Caps Lock 開著時直接打英文（#173）：按鍵事件帶的是按下之前的鎖定狀態（同 RIME 的 ascii_composer），
 	// Caps Lock 鍵本身要反過來算；其他按鍵照它帶的狀態，猜錯時下一個按鍵就改正。不讀 LED（Wayland 讀不到）。
-	if keyval == keyCapsLock {
-		e.syncCaps(state&maskLock == 0, false)
-	} else {
-		e.syncCaps(state&maskLock != 0, true)
+	if !e.justUnlocked {
+		e.syncCaps(e.locked, keyval != keyCapsLock)
 	}
 	lower := e.session.english && state&maskLock != 0 && e.session.styleCapsLower()
 	keyval = foldStyleCaps(keyval, state, e.session.english, lower)
@@ -377,7 +404,10 @@ func (e *engine) processKey(keyval, keycode, state uint32) bool {
 	key = styleKey(key, state&maskShift != 0, e.session.styleShiftSpace)
 	// 按著 Shift 的 ←→、Delete、Backspace：引擎回報支援時送 0.2.0 的新鍵名（#123）。
 	key = vocabKey(key, state&maskShift != 0, e.session.vocabKeys)
-	if key == "" {
+	req := proto.Request{Type: proto.Key, Key: key}
+	if id, ok := e.previewID(keycode, state); ok {
+		req = proto.Request{Type: proto.Select, Index: id}
+	} else if key == "" {
 		e.session.toggled = false // 交還應用程式的快捷鍵也算切換之後的操作（#90）
 		boundary := ""
 		switch {
@@ -403,15 +433,35 @@ func (e *engine) processKey(keyval, keycode, state uint32) bool {
 		return false
 	}
 	e.syncContext()
-	snap := e.session.key(key)
+	snap := e.session.handle(req)
 	if snap.reconnected || !snap.Handled || !snap.ok {
 		e.context.clear()
 	}
 	if !snap.ok { // server 不可用：放行按鍵，不得卡住應用程式
+		e.showUnavailable()
 		return false
 	}
 	e.render(snap) // 先送出提交的文字，再決定是否把按鍵交還應用程式，順序才不會顛倒
 	return snap.Handled
+}
+
+// showUnavailable：引擎開不了這種輸入法（不支援、資料包沒有它的詞庫、還沒匯入碼表）時，讓頂列與選單寫「無法使用」。
+// 切過來時若引擎還沒執行，要到第一個按鍵才知道；FocusIn 時就知道的已經登錄過（registerProperties）。
+// 沒有碼表時使用者要自己去匯入，頂列的「！」看不出來，所以每次切過來另外在提示列說明一次。
+func (e *engine) showUnavailable() {
+	if !e.session.kindFailed {
+		return
+	}
+	if !e.unavailable {
+		e.unavailable = true
+		e.emit("UpdateProperty", e.modeProperty().variant())
+	}
+	if e.noTable != "" && !e.warned {
+		e.warned = true
+		e.auxRest = ""
+		e.setAux(e.noTable)
+		e.restoreAuxLater()
+	}
 }
 
 // syncCaps 把 Caps Lock 狀態告訴引擎（#173）：只在引擎回報 caps_lock_english（認得 caps_lock、設定開著），
@@ -433,6 +483,12 @@ func (e *engine) toggleMode() {
 	e.syncContext()
 	if snap := e.session.toggle(); snap.ok {
 		e.render(snap)
+		// 第一鍵就是 Shift 時外殼還不知道起始模式，以這次切換的目標為準（#477）。
+		if snap.Handled && !snap.reconnected && snap.Mode == proto.ModeZhuyin && e.locked && !e.justUnlocked &&
+			e.svc.focused == e && e.session.info["caps_lock_off_on_zhuyin"] == "true" && e.session.client.clearX11Caps() {
+			e.locked, e.justUnlocked = false, true
+			e.syncCaps(false, false)
+		}
 	}
 }
 
@@ -455,10 +511,12 @@ func (e *engine) navigate(key string) {
 	}
 }
 
+// IBus 的 Enable、FocusIn 都可能只是換欄位，沒有主動切換來源的原因，不能用來解除大寫。
 func (e *engine) enable() {
+	e.locked, e.justUnlocked = false, false
 	e.shift.reset()
 	e.left.reset()
-	e.active = true
+	e.active, e.warned = true, false
 	e.context.clear()
 	e.syncContext()
 	if snap := e.session.activate(); snap.ok {
@@ -470,6 +528,7 @@ func (e *engine) enable() {
 // 這裡只讓核心完成同一段組字（學習並清除），不再送出提交，避免重複。只有未打完的注音時組字是 CLEAR 模式（preeditMode），
 // 應用程式什麼都沒收到，commit 請求也什麼都不送（#322）。
 func (e *engine) finish(reason string) {
+	e.locked, e.justUnlocked = false, false
 	e.shift.reset()
 	e.left.reset()
 	e.session.toggled = false // 失焦／重設後切回不放回注音；全域 engine 也不能把注音帶到別的視窗（#90）
@@ -480,6 +539,7 @@ func (e *engine) finish(reason string) {
 	} else {
 		e.session.forgetDigit() // 失焦、點到別處：游標不一定還在剛打的數字後面（#337）
 	}
+	e.preview = false
 	e.preedit, e.preCursor, e.preSegs, e.preBell, e.ids = "", 0, nil, false, nil
 	e.clearPanel()
 	if reason == "disable" {
@@ -572,15 +632,22 @@ func (e *engine) render(snap snapshot) {
 	rest, page := "", ""
 	if h := snap.ReadingHint; h != nil && h.Text != "" {
 		rest = h.Text
-	} else if snap.Suggestion != "" { // Tab 補全：在提示列顯示，不塞進應用程式的組字區
-		rest = "⇥ " + snap.Suggestion
+	} else if snap.Suggestion != "" { // 補全與改字提示：在提示列顯示，不塞進應用程式的組字區
+		rest = "[Tab] " + snap.Suggestion
+		if snap.SuggestionKey == proto.KeyRight {
+			rest = "[→] " + snap.Suggestion
+		}
 	}
 	var items, labels []string
 	var ids []int
 	highlight := 0
 	if c := snap.candidates(); len(c) > 0 {
 		if snap.Candidates.Title != "" {
-			rest = snap.Candidates.Title
+			if snap.Candidates.Preview {
+				rest = joinAux(rest, snap.Candidates.Title)
+			} else {
+				rest = snap.Candidates.Title
+			}
 		}
 		if snap.Candidates.Pages > 1 {
 			page = strconv.Itoa(snap.Candidates.Page+1) + "/" + strconv.Itoa(snap.Candidates.Pages)
@@ -597,6 +664,7 @@ func (e *engine) render(snap snapshot) {
 		highlight = snap.Candidates.Highlight
 	}
 	e.ids = ids
+	e.preview = snap.Candidates != nil && snap.Candidates.Preview
 	e.auxRest = joinAux(rest, page)
 	aux := e.auxRest
 	if len(snap.Notices) > 0 {
@@ -619,8 +687,20 @@ func joinAux(a, b string) string {
 	return a + "　" + b
 }
 
-// simplifiedNoticeFor 是切換「輸出簡體字」的提示留在提示列上的時間；之後換回原本的內容（測試時縮短）。
-var simplifiedNoticeFor = 3 * time.Second
+// noticeFor 是切換「輸出簡體字」與沒有碼表的提示留在提示列上的時間；之後換回原本的內容（測試時縮短）。
+var noticeFor = 3 * time.Second
+
+// restoreAuxLater 過一段時間把提示列換回原本的內容；之後的按鍵已經換掉的就不動。
+func (e *engine) restoreAuxLater() {
+	shown := e.aux
+	time.AfterFunc(noticeFor, func() {
+		e.svc.mu.Lock()
+		defer e.svc.mu.Unlock()
+		if e.aux == shown {
+			e.setAux(e.auxRest)
+		}
+	})
+}
 
 // toggleSimplified 是選單的「輸出簡體字」（#169）：引擎能即時切換時直接在這個輸入框的 session 送請求，組字不動、
 // 之後送出的字立刻照新設定，引擎寫設定檔；提示「已切換為輸出簡體字／繁體字」在提示列顯示幾秒。
@@ -633,14 +713,7 @@ func (e *engine) toggleSimplified() {
 			e.render(snap)
 			e.svc.setSimplified(snap.OutputSimplified, true)
 			if len(snap.Notices) > 0 {
-				shown := e.aux // 提示（候選有多頁時後面接著頁碼）；之後的按鍵換掉了就不動
-				time.AfterFunc(simplifiedNoticeFor, func() {
-					e.svc.mu.Lock()
-					defer e.svc.mu.Unlock()
-					if e.aux == shown {
-						e.setAux(e.auxRest)
-					}
-				})
+				e.restoreAuxLater()
 			}
 			return
 		}
@@ -650,12 +723,12 @@ func (e *engine) toggleSimplified() {
 
 // candidateLabel 是候選第 i 項的鍵標（#112）：核心給的選字鍵（1、q、;）；舊核心沒有時依位置 1–0。
 // 英文模式只有自動補字候選（按 Tab 接受、數字是文字），不畫鍵標；給空白而不是空字串，
-// 因為 GNOME Shell 的候選窗遇到空字串會改畫預設的 1–0。
+// 因為 GNOME Shell 的候選窗遇到空字串會改畫預設的 1–0。靈犀字根的引擎一定會給：空的是現在按不到選字鍵（大易按空白之前）。
 func candidateLabel(it proto.CandidateItem, i int, english bool) string {
 	switch {
 	case it.Key != "":
 		return it.Key
-	case english:
+	case english || product.Zigen:
 		return " "
 	}
 	return strconv.Itoa((i + 1) % 10)
@@ -681,12 +754,19 @@ func alignLabels(labels []string, horizontal bool) []string {
 func (e *engine) modeProperty() property {
 	// 說明目前的中英切換鍵（toggle-key，#117）；設為不用時只寫模式，點這一項切換。
 	hint := map[string]string{"": "右 Shift", "right": "右 Shift", "both": "Shift", "left": "左 Shift"}[e.session.toggleKey()]
-	// 頂列的指示同 Windows 的輸入指示器：中文模式「中」、英文「英」（#357）。選單的文字照鍵盤排列寫「注音」、「拼音」（#324）或「倉頡」。
+	// 頂列的指示同 Windows 的輸入指示器：中文模式「中」、英文「英」（#357）。選單的文字照鍵盤排列寫「注音」或「拼音」（#324）。
 	name := "注音"
-	if e.session.pinyin() {
+	switch {
+	case e.title != "":
+		if name = e.title; e.session.kindFailed {
+			label := e.noTable
+			if label == "" {
+				label = name + "無法使用"
+			}
+			return property{key: propInputMode, typ: propNormal, sensitive: true, symbol: "！", label: label}
+		}
+	case e.session.pinyin():
 		name = "拼音"
-	} else if e.session.cangjie() {
-		name = "倉頡"
 	}
 	p := property{key: propInputMode, typ: propNormal, sensitive: true, symbol: "中", label: name}
 	if e.english {
@@ -707,10 +787,10 @@ func (e *engine) modeProperty() property {
 }
 
 func (e *engine) updateMode(english bool) {
-	if english == e.english {
+	if english == e.english && !e.unavailable {
 		return
 	}
-	e.english = english
+	e.english, e.unavailable = english, false
 	if e.svc.focused == e {
 		e.emit("UpdateProperty", e.modeProperty().variant())
 	}

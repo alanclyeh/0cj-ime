@@ -42,7 +42,7 @@ enum HandoverPolicy {
 
 final class HandoverMonitor {
     static let shared = HandoverMonitor()
-    static let agentLabel = Product.agentLabel
+    static let agentLabel = Product.agent
 
     private var executable: String?
     private var launched: HandoverPolicy.FileID?

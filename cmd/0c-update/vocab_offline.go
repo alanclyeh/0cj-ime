@@ -23,7 +23,7 @@ var errEngineBusy = errors.New("另一個引擎正在使用個人資料")
 func offlineVocabOp(op string) bool {
 	switch op {
 	case proto.VocabLearned, proto.VocabKeep, proto.VocabForget, proto.VocabUnlearn, proto.VocabForgotten,
-		proto.VocabRelearn, proto.VocabLearnedUndo, proto.VocabCangjieMisses, proto.VocabCangjieForget:
+		proto.VocabRelearn, proto.VocabLearnedUndo:
 		return false // 要讀寫學習資料，只能交給引擎
 	}
 	return true
@@ -34,14 +34,14 @@ func offlineVocabOp(op string) bool {
 func vocabOffline(base string, req proto.VocabRequest) (proto.VocabResponse, error) {
 	var empty proto.VocabResponse
 	if !offlineVocabOp(req.Op) {
-		return empty, errors.New("引擎沒有在執行，學到的詞要在輸入法執行時才能管理；切換到" + product.Title + "打一個字後再試")
+		return empty, errors.New("引擎沒有在執行，學到的詞要在輸入法執行時才能管理；切換到" + product.Name + "打一個字後再試")
 	}
 	if err := os.MkdirAll(base, 0o700); err != nil {
 		return empty, err
 	}
 	server, data := offlineEngine(base)
 	if server == "" {
-		return empty, errors.New("找不到已安裝的 0c-server，無法離線管理自訂詞彙")
+		return empty, errors.New("找不到已安裝的 " + product.ID + "-server，無法離線管理自訂詞彙")
 	}
 	args := []string{"-vocab-offline", filepath.Join(base, "user.json")}
 	if needsLexicon(req.Op) && data != "" {

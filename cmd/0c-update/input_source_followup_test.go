@@ -13,8 +13,8 @@ import (
 // 選單裡沒有靈犀注音，要等重新登入。補做在同一個登入工作階段裡接手：父項一啟用就請系統啟用模式。
 
 const (
-	parentID = "io.github.alanclyeh.inputmethod.0cj"
-	modeID   = "io.github.alanclyeh.inputmethod.0cj.Cangjie"
+	parentID = "com.biggo.inputmethod.0c"
+	modeID   = "com.biggo.inputmethod.0c.Bopomofo"
 )
 
 func health(parent, mode bool) inputSourceHealth {

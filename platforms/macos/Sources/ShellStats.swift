@@ -2,13 +2,13 @@ import Foundation
 
 /// 輸入法外殼的診斷計數（#266）：喚醒後打不出中文時，分辨按鍵有沒有進到輸入法。
 /// 只記次數、時間與浮動組字（#84）用在哪些 App（bundle ID），不記按鍵、文字或欄位內容。
-/// 安全輸入卡住（#349）只記次數與時間，不記是哪個程式。
+/// 安全輸入卡住（#349）、終端機裡因安全輸入只能打英文的提示只記次數與時間，不記是哪個程式。
 /// 主執行緒停頓（#391）：系統叫輸入法做的事（按鍵、選單、切換欄位）或輸入法自己的計時工作在主執行緒上做了 0.3 秒以上的次數、
 /// 最長多久與發生在哪一類工作（來源是固定的幾個名稱，見 noteStall）。主執行緒卡住時系統把按鍵原樣交給 App、組字從 App 消失。
-/// 寫進 ~/Library/Application Support/0cj/input-method-stats.json，由 0c-update status -json -diagnostics
+/// 寫進 ~/Library/Application Support/0c/input-method-stats.json，由 0c-update status -json -diagnostics
 /// 附在「匯出狀態」的 shell.input_method_stats。合併寫入：有變化後最多每 writeDelay 秒寫一次。
 final class ShellStats {
-    static let shared = ShellStats(path: Product.support().appendingPathComponent("input-method-stats.json"))
+    static let shared = ShellStats(path: Product.dataURL("input-method-stats.json"))
     static let fileName = "input-method-stats.json"
     static let maxApps = 20
 
@@ -29,6 +29,8 @@ final class ShellStats {
         var secureWarnings = 0
         var lastSecureStuck: Date?
         var lastSecureReleased: Date?
+        var secureNotices = 0
+        var lastSecureNotice: Date?
         var stalls = 0
         var stallSources: [String: Int] = [:]
         var longestStallMs = 0
@@ -47,7 +49,7 @@ final class ShellStats {
     private let uptime: () -> TimeInterval
     private var pending: Timer?
     // 原子寫檔會等 fsync。依序寫入，避免阻塞 IMKit 主執行緒或讓舊計數蓋過新計數。
-    let writer = DispatchQueue(label: Product.bundleID + ".shell-stats", qos: .utility)
+    let writer = DispatchQueue(label: Product.id + ".shell-stats", qos: .utility)
 
     init(path: URL, now: @escaping () -> Date = Date.init, writeDelay: TimeInterval = 5,
          uptime: @escaping () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }) {
@@ -70,7 +72,7 @@ final class ShellStats {
         changed()
     }
 
-    /// handle(_:client:) 收到的 keyDown（不含 Shift 等修飾鍵的 flagsChanged）。
+    /// handle(_:client:) 收到的 keyDown，排除安全輸入放行的按鍵與修飾鍵的 flagsChanged。
     func noteKey() {
         counts.keys += 1
         counts.keysSinceWake += 1
@@ -111,6 +113,13 @@ final class ShellStats {
     func noteSecureInputReleased() {
         counts.lastSecureReleased = now()
         changed(soon: true)
+    }
+
+    /// 在游標旁提示終端機裡因安全輸入只能打英文（InputController.explainSecureInput）。一次提示記一次，不記按了幾個鍵。
+    func noteSecureInputNotice() {
+        counts.secureNotices += 1
+        counts.lastSecureNotice = now()
+        changed()
     }
 
     /// 主執行緒上一段工作的開始時間（開機後的秒數，不含睡眠），結束時交給 noteStall(_:since:)：
@@ -161,7 +170,9 @@ final class ShellStats {
             "keys_since_wake": counts.keysSinceWake,
             "floating": ["rescues": counts.floatingRescues, "fields": counts.floatingFields, "apps": counts.floatingApps],
         ]
-        var secure: [String: Any] = ["stuck": counts.secureStuck, "warnings": counts.secureWarnings]
+        var secure: [String: Any] = ["stuck": counts.secureStuck, "warnings": counts.secureWarnings,
+                                     "notices": counts.secureNotices]
+        if let date = counts.lastSecureNotice { secure["last_notice_at"] = format.string(from: date) }
         if let date = counts.lastSecureStuck { secure["last_stuck_at"] = format.string(from: date) }
         if let date = counts.lastSecureReleased { secure["last_released_at"] = format.string(from: date) }
         out["secure_input"] = secure

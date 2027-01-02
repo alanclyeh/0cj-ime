@@ -6,14 +6,18 @@ ROOT     := ../..
 CXX      ?= g++
 CXXFLAGS ?= -O2 -g
 SHELL_VERSION ?= development
+# PRODUCT=zigen 建靈犀字根的外殼 lib0c-zigen.so，見 docs/zigen-product.md。make install 只裝靈犀注音。
+PRODUCT  ?=
+ID       := $(if $(PRODUCT),0c-$(PRODUCT),0c)
 # 系統安裝的位置（src/locate.h）：外殼先找家目錄的官網安裝，再找這裡。根目錄的 make install 依 PREFIX 傳入。
-ZC_SYSTEM_LIBEXECDIR ?= /usr/libexec/0c
-ZC_SYSTEM_DATADIR    ?= /usr/share/0c
+ZC_SYSTEM_LIBEXECDIR ?= /usr/libexec/$(ID)
+ZC_SYSTEM_DATADIR    ?= /usr/share/$(ID)
 # 建置必需的旗標另放，命令列給的 CXXFLAGS／CPPFLAGS／LDFLAGS（例如發行版的強化旗標）只會加在後面，蓋不掉它們。
 ZC_CPPFLAGS := -DZC_SHELL_VERSION=\"$(SHELL_VERSION)\" -DZC_SYSTEM_LIBEXECDIR=\"$(ZC_SYSTEM_LIBEXECDIR)\" -DZC_SYSTEM_DATADIR=\"$(ZC_SYSTEM_DATADIR)\"
-ZC_CXXFLAGS := -std=c++20 -fPIC -pthread -Wall -Wextra -Ithird_party
+# 兩套外殼會載入同一個 Fcitx5 行程：字根版不匯出自己的 C++ 符號，才不會和不同版本的靈犀注音外殼共用同名的靜態變數。
+ZC_CXXFLAGS := -std=c++20 -fPIC -pthread -Wall -Wextra -Ithird_party -I$(ROOT)/internal/product $(if $(PRODUCT),-DZC_PRODUCT_ZIGEN -fvisibility=hidden)
 FCITX    := Fcitx5Core Fcitx5Utils Fcitx5Config
-BUILD    := build
+BUILD    := build$(addprefix -,$(PRODUCT))
 PREFIX   ?= $(HOME)/.local
 ICON_NAMES := 0c-zhuyin.svg 0c-english.svg
 LEGACY_ICON_NAMES := 0c-zhuyin-symbolic.svg 0c-english-symbolic.svg
@@ -28,9 +32,9 @@ ENGINE_SRC := src/engine.cpp
 
 .PHONY: all test install install-data uninstall clean
 
-all: $(BUILD)/lib0c.so
+all: $(BUILD)/lib$(ID).so
 
-$(BUILD)/lib0c.so: $(CLIENT_SRC) $(ENGINE_SRC) src/*.h
+$(BUILD)/lib$(ID).so: $(CLIENT_SRC) $(ENGINE_SRC) src/*.h $(ROOT)/internal/product/product.h $(ROOT)/cmd/0c-server/native/x11_caps.h
 	@mkdir -p $(BUILD)
 	$(CXX) $(ZC_CPPFLAGS) $(CPPFLAGS) $(ZC_CXXFLAGS) $(CXXFLAGS) $$(pkg-config --cflags $(FCITX)) -shared $(LDFLAGS) -o $@ $(CLIENT_SRC) $(ENGINE_SRC) $$(pkg-config --libs $(FCITX))
 
@@ -74,6 +78,18 @@ $(BUILD)/locate_test: src/locate.cpp src/locate.h test/locate_test.cpp
 	@mkdir -p $(BUILD)
 	$(CXX) $(ZC_CPPFLAGS) $(CPPFLAGS) $(ZC_CXXFLAGS) $(CXXFLAGS) $(LDFLAGS) -o $@ src/locate.cpp test/locate_test.cpp
 
+$(BUILD)/flatpak_test: src/client.cpp src/locate.cpp src/menu.cpp test/flatpak_test.cpp test/flatpak_test_config.h src/*.h
+	@mkdir -p $(BUILD)
+	$(CXX) $(CPPFLAGS) $(ZC_CXXFLAGS) $(CXXFLAGS) -UNDEBUG -include test/flatpak_test_config.h -UZC_FLATPAK -DZC_FLATPAK=1 -DZC_SYSTEM_DATADIR=\"./addon/share/0c\" \
+		$(LDFLAGS) -Wl,--wrap=access,--wrap=connect -o $@ $(filter %.cpp,$^)
+
+.PHONY: test-flatpak
+test-flatpak: $(BUILD)/flatpak_test
+	@set -e; for scenario in host extension wrong-app no-runtime relative no-server bad-updater directory; do \
+		$(BUILD)/flatpak_test "$$scenario"; \
+	done
+	@echo "flatpak_test PASS"
+
 $(BUILD)/panel_test: test/panel_test.cpp src/panel.h src/session.h
 	@mkdir -p $(BUILD)
 	$(CXX) $(ZC_CPPFLAGS) $(CPPFLAGS) $(ZC_CXXFLAGS) $(CXXFLAGS) $(LDFLAGS) -o $@ test/panel_test.cpp
@@ -86,7 +102,7 @@ $(BUILD)/replay_guard_test: $(CLIENT_SRC) test/replay_guard_test.cpp src/*.h
 	@mkdir -p $(BUILD)
 	$(CXX) $(ZC_CPPFLAGS) $(CPPFLAGS) $(ZC_CXXFLAGS) $(CXXFLAGS) $(LDFLAGS) -o $@ $(CLIENT_SRC) test/replay_guard_test.cpp
 
-test: toy-data $(BUILD)/session_test $(BUILD)/0c-server $(BUILD)/trace_test $(BUILD)/replay_guard_test $(BUILD)/legacy_socket_test $(BUILD)/menu_test $(BUILD)/locate_test $(BUILD)/panel_test $(BUILD)/keys_test
+test: toy-data test-flatpak $(BUILD)/session_test $(BUILD)/0c-server $(BUILD)/trace_test $(BUILD)/replay_guard_test $(BUILD)/legacy_socket_test $(BUILD)/menu_test $(BUILD)/locate_test $(BUILD)/panel_test $(BUILD)/keys_test
 	$(BUILD)/menu_test
 	$(BUILD)/locate_test
 	$(BUILD)/panel_test

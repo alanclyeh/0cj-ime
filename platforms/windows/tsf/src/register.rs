@@ -32,9 +32,11 @@ use windows::Win32::UI::TextServices::{
     GUID_TFCAT_TIPCAP_SYSTRAYSUPPORT, GUID_TFCAT_TIPCAP_UIELEMENTENABLED, GUID_TFCAT_TIP_KEYBOARD,
 };
 use windows_core::{Error, PCWSTR, GUID};
+use zuin_win_common::product::{program, tsf_dll, NAME, ZIGEN};
 use zuin_win_common::wide;
 
-use crate::guids::{CLSID_ZUIN, DESCRIPTION, GUID_PROFILE, LANGID};
+use crate::guids::*;
+use crate::kind::Kind;
 use crate::log::zlog;
 
 // UIELEMENTENABLED：候選清單以 ITfCandidateListUIElement 提供（uielement.rs）。自行繪製候選的宿主
@@ -51,26 +53,63 @@ const CATEGORIES: [GUID; 6] = [
     GUID_TFCAT_DISPLAYATTRIBUTEPROVIDER,
 ];
 
+/// 這一套的語言 profile。註冊只讓 Windows 知道有這些輸入法，不會寫進使用者的清單。
+#[cfg(not(feature = "zigen"))]
+pub const PROFILES: [(GUID, &str, Kind); 1] = [(GUID_PROFILE, "靈犀注音", Kind::Zhuyin)];
+#[cfg(feature = "zigen")]
+pub const PROFILES: [(GUID, &str, Kind); 6] = [
+    (GUID_PROFILE_CANGJIE, "靈犀倉頡", Kind::Cangjie),
+    (GUID_PROFILE_QUICK, "靈犀速成", Kind::Quick),
+    (GUID_PROFILE_ARRAY, "靈犀行列", Kind::Array),
+    (GUID_PROFILE_DAYI, "靈犀大易", Kind::Dayi),
+    (GUID_PROFILE_LINGMI, "靈米", Kind::Lingmi),
+    (GUID_PROFILE_TABLE, "靈犀自訂碼表", Kind::Table),
+];
+
 /// 這個 DLL 註冊時寫入的內容（見檔頭的註冊指紋）。路徑寫相對安裝目錄的固定路徑：InprocServer32 永遠指向
 /// `<安裝目錄>\tsf\`（#121），安裝目錄因使用者而異，不放進指紋。32 位元那份是否存在由打包程式依套件內容補一行。
 /// 第一行的格式版本在註冊的寫法改變（不只是資料）時調高。
 pub fn registration_spec() -> String {
     use crate::layout::{FIXED_DIR, X86_DIR};
-    let dll = "0c_tsf.dll";
+    let dll = tsf_dll();
     let mut s = String::from("0c-tsf-registration 1\n");
-    s += &format!("clsid {{{:?}}} {}\n", CLSID_ZUIN, DESCRIPTION);
+    s += &format!("clsid {{{:?}}} {}\n", CLSID_TIP, NAME);
     s += &format!("inproc64 {}\\{} Apartment\n", FIXED_DIR, dll);
     s += &format!("inproc32-if-present {}\\{}\\{} Apartment\n", FIXED_DIR, X86_DIR, dll);
-    s += &format!("profile 0x{:04X} {{{:?}}} {}\n", LANGID, GUID_PROFILE, DESCRIPTION);
-    s += &format!("icon {}\\{} 0\n", FIXED_DIR, dll);
+    for (guid, name, _) in PROFILES {
+        s += &format!("profile 0x{:04X} {{{:?}}} {}\n", LANGID, guid, name);
+    }
+    let icons = if ICONS_IN_X86 { format!("{}\\{}\\{}", FIXED_DIR, X86_DIR, dll) } else { format!("{}\\{}", FIXED_DIR, dll) };
+    for (_, _, kind) in PROFILES {
+        s += &format!("icon {} {}\n", icons, kind.icon());
+    }
+    for (guid, _, kind) in PROFILES {
+        if kind.disabled_by_default() {
+            s += &format!("disabled-by-default {{{:?}}}\n", guid);
+        } else if ZIGEN {
+            s += &format!("disabled-when-listed {{{:?}}}\n", guid);
+        }
+    }
     for cat in &CATEGORIES {
         s += &format!("category {{{:?}}}\n", cat);
     }
     s
 }
 
+/// 清單上的圖示用 32 位元那份 DLL。更新時 x64 的 DLL 可能還載在檔案總管裡（使用者在桌面切過輸入法），Windows 讀圖示時會拿到
+/// 載入中的舊版，沒有新加的索引就只顯示「繁體」；檔案總管是 64 位元，不會載入 32 位元那份。靈犀注音只用索引 0，每一版都有，
+/// 不改它（改了註冊內容，更新時就要系統管理員權限）。
+const ICONS_IN_X86: bool = ZIGEN;
+
+/// 更新器在這個環境變數列出也要設成預設不啟用的 profile（cmd/0c-update 的 passOffByDefault）：倉頡與速成在新安裝時。
+/// 這裡自己看不出是不是新安裝：更新時更新器先取消註冊舊版，才註冊新版。
+fn off_by_default(list: &str, guid: &GUID) -> bool {
+    let guid = format!("{{{:?}}}", guid);
+    list.split(',').any(|p| p.eq_ignore_ascii_case(&guid))
+}
+
 fn clsid_key() -> String {
-    format!("CLSID\\{{{:?}}}", CLSID_ZUIN)
+    format!("CLSID\\{{{:?}}}", CLSID_TIP)
 }
 
 fn dll_path() -> windows_core::Result<String> {
@@ -123,7 +162,7 @@ fn dll_paths() -> windows_core::Result<[Option<String>; 2]> {
 fn write_inproc(view: REG_SAM_FLAGS, path: &str) -> windows_core::Result<()> {
     let key = create_key(HKEY_CLASSES_ROOT, &clsid_key(), view)?;
     let result = (|| {
-        set_string(key, None, DESCRIPTION)?;
+        set_string(key, None, NAME)?;
         let inproc = create_key(key, "InprocServer32", view)?;
         let r = set_string(inproc, None, path).and_then(|_| set_string(inproc, Some("ThreadingModel"), "Apartment"));
         unsafe {
@@ -268,23 +307,32 @@ fn register_profiles() -> windows_core::Result<()> {
     unsafe {
         zlog!("register: profiles");
         let profiles: ITfInputProcessorProfiles = CoCreateInstance(&CLSID_TF_InputProcessorProfiles, None, CLSCTX_INPROC_SERVER)?;
-        profiles.Register(&CLSID_ZUIN)?;
-        // msctf 把這兩個字串當 NUL 結尾讀（不只看長度）：不含 NUL 會把後面的記憶體一起寫進登錄。
-        let desc = wide(DESCRIPTION);
-        // 圖示檔不能傳空 slice：msctf 會讀那個懸空指標而當掉。品牌圖示是 DLL 本身的第一個圖示（build.rs 連入）。
-        // 兩份 DLL 都有同一個圖示；優先用 x64 那份，32 位元與 64 位元的註冊才不會互相改寫圖示路徑。
-        let [x64, _] = dll_paths()?;
-        let icon = wide(&match x64 {
+        profiles.Register(&CLSID_TIP)?;
+        // 圖示檔不能傳空 slice：msctf 會讀那個懸空指標而當掉。圖示都在 DLL 本身（build.rs 連入），索引是 Kind::icon。
+        // 兩份 DLL 的圖示相同，固定用同一份，32 位元與 64 位元的註冊才不會互相改寫圖示路徑。
+        let [x64, x86] = dll_paths()?;
+        let icon = wide(&match if ICONS_IN_X86 { x86.or(x64) } else { x64 } {
             Some(p) => p,
             None => dll_path()?,
         });
         zlog!("register: language profile");
-        profiles.AddLanguageProfile(&CLSID_ZUIN, LANGID, &GUID_PROFILE, &desc, &icon, 0)?;
+        let off = std::env::var("ZC_TSF_OFF_BY_DEFAULT").unwrap_or_default();
+        for (guid, name, kind) in PROFILES {
+            // msctf 把名稱與圖示路徑當 NUL 結尾讀（不只看長度）：不含 NUL 會把後面的記憶體一起寫進登錄。
+            profiles.AddLanguageProfile(&CLSID_TIP, LANGID, &guid, &wide(name), &icon, kind.icon())?;
+            // 剛註冊的 profile 在 Windows 是「啟用」：使用者沒加入，Win＋空白的清單也會列出來。之後才有的種類不能在更新時
+            // 這樣自己出現（靈米與自訂碼表沒有碼表時還打不出字），同微軟自己的輸入法設成預設不啟用；加入清單時 Windows 會寫
+            // 使用者自己的「啟用」。倉頡與速成在 0.9.8 沒有設，已經在用的人沒有那個值，更新時補設會把他們的關掉，
+            // 所以由更新器指定：只有新安裝才設。
+            if kind.disabled_by_default() || off_by_default(&off, &guid) {
+                profiles.EnableLanguageProfileByDefault(&CLSID_TIP, LANGID, &guid, false)?;
+            }
+        }
         zlog!("register: categories");
         let categories: ITfCategoryMgr = CoCreateInstance(&CLSID_TF_CategoryMgr, None, CLSCTX_INPROC_SERVER)?;
         for cat in &CATEGORIES {
             zlog!("register: category {:?}", cat);
-            categories.RegisterCategory(&CLSID_ZUIN, cat, &CLSID_ZUIN)?;
+            categories.RegisterCategory(&CLSID_TIP, cat, &CLSID_TIP)?;
         }
         zlog!("register: done");
     }
@@ -295,11 +343,11 @@ fn unregister_profiles() -> windows_core::Result<()> {
     unsafe {
         if let Ok(categories) = CoCreateInstance::<_, ITfCategoryMgr>(&CLSID_TF_CategoryMgr, None, CLSCTX_INPROC_SERVER) {
             for cat in &CATEGORIES {
-                let _ = categories.UnregisterCategory(&CLSID_ZUIN, cat, &CLSID_ZUIN);
+                let _ = categories.UnregisterCategory(&CLSID_TIP, cat, &CLSID_TIP);
             }
         }
         let profiles: ITfInputProcessorProfiles = CoCreateInstance(&CLSID_TF_InputProcessorProfiles, None, CLSCTX_INPROC_SERVER)?;
-        profiles.Unregister(&CLSID_ZUIN)?;
+        profiles.Unregister(&CLSID_TIP)?;
     }
     Ok(())
 }
@@ -321,7 +369,7 @@ fn delegate_to_fixed() -> bool {
     if crate::layout::version_base(dir).is_none() {
         return false;
     }
-    let updater = dir.join("0c-update.exe");
+    let updater = dir.join(program("update"));
     if !updater.is_file() {
         return false;
     }
@@ -374,18 +422,52 @@ mod tests {
     #[test]
     fn registration_spec_lists_everything_registered() {
         // #294：指紋由這份文字算出；內容要涵蓋 register_com 與 register_profiles 寫入的東西。
+        // 靈犀注音的這幾行從 0.9.7 起沒變：變了，已安裝的電腦更新時就要系統管理員權限（scripts/test_release.py 核對指紋）。
         let spec = registration_spec();
         assert!(spec.starts_with("0c-tsf-registration 1\n"), "{spec}");
-        assert!(spec.contains("clsid {138C35D0-7F08-4CEF-BA90-C34C16301528} 靈犀注音\n"), "{spec}");
-        assert!(spec.contains("inproc64 tsf\\0c_tsf.dll Apartment\n"), "{spec}");
-        assert!(spec.contains("inproc32-if-present tsf\\x86\\0c_tsf.dll Apartment\n"), "{spec}");
-        assert!(spec.contains("profile 0x0404 {EF62F743-9855-4C94-A658-1F0F98B7B840} 靈犀注音\n"), "{spec}");
-        assert!(spec.contains("icon tsf\\0c_tsf.dll 0\n"), "{spec}");
+        #[cfg(not(feature = "zigen"))]
+        let head = "clsid {138C35D0-7F08-4CEF-BA90-C34C16301528} 靈犀注音\n\
+             inproc64 tsf\\0c_tsf.dll Apartment\n\
+             inproc32-if-present tsf\\x86\\0c_tsf.dll Apartment\n\
+             profile 0x0404 {EF62F743-9855-4C94-A658-1F0F98B7B840} 靈犀注音\n\
+             icon tsf\\0c_tsf.dll 0\n";
+        #[cfg(feature = "zigen")]
+        let head = "clsid {21D8866A-6BEB-4EA0-A9CC-0E87BF3808D3} 靈犀字根\n\
+             inproc64 tsf\\0c-zigen_tsf.dll Apartment\n\
+             inproc32-if-present tsf\\x86\\0c-zigen_tsf.dll Apartment\n\
+             profile 0x0404 {41E9D178-6C91-4544-BE81-5AAF7329CD78} 靈犀倉頡\n\
+             profile 0x0404 {6CD813AA-2767-4B7B-9FA9-8AAD75F7FFFC} 靈犀速成\n\
+             profile 0x0404 {38EAEFB1-89F4-4C9B-B582-54FAB2DFB306} 靈犀行列\n\
+             profile 0x0404 {2F728152-DB2C-43C5-ADBD-2F8D91637E9D} 靈犀大易\n\
+             profile 0x0404 {82F80712-CBE4-4461-A8F2-4452EF32CF6D} 靈米\n\
+             profile 0x0404 {345D4044-D810-46E4-9EB4-9C25D908CB8C} 靈犀自訂碼表\n\
+             icon tsf\\x86\\0c-zigen_tsf.dll 1\n\
+             icon tsf\\x86\\0c-zigen_tsf.dll 2\n\
+             icon tsf\\x86\\0c-zigen_tsf.dll 5\n\
+             icon tsf\\x86\\0c-zigen_tsf.dll 6\n\
+             icon tsf\\x86\\0c-zigen_tsf.dll 3\n\
+             icon tsf\\x86\\0c-zigen_tsf.dll 4\n\
+             disabled-when-listed {41E9D178-6C91-4544-BE81-5AAF7329CD78}\n\
+             disabled-when-listed {6CD813AA-2767-4B7B-9FA9-8AAD75F7FFFC}\n\
+             disabled-by-default {38EAEFB1-89F4-4C9B-B582-54FAB2DFB306}\n\
+             disabled-by-default {2F728152-DB2C-43C5-ADBD-2F8D91637E9D}\n\
+             disabled-by-default {82F80712-CBE4-4461-A8F2-4452EF32CF6D}\n\
+             disabled-by-default {345D4044-D810-46E4-9EB4-9C25D908CB8C}\n";
+        assert_eq!(spec.split_inclusive('\n').filter(|l| !l.starts_with("category ")).skip(1).collect::<String>(), head);
         for cat in &CATEGORIES {
             assert!(spec.contains(&format!("category {{{:?}}}\n", cat)), "{spec}");
         }
         assert_eq!(spec.lines().filter(|l| l.starts_with("category ")).count(), CATEGORIES.len());
         assert_eq!(spec, registration_spec(), "每次產生的內容要相同");
+    }
+
+    #[test]
+    fn off_by_default_reads_the_updaters_list() {
+        let guid = PROFILES[0].0;
+        let list = format!("{{{:?}}},{{{:?}}}", CLSID_TIP, guid).to_lowercase();
+        assert!(off_by_default(&list, &guid));
+        assert!(!off_by_default(&list, &GUID_TFCAT_TIP_KEYBOARD));
+        assert!(!off_by_default("", &guid));
     }
 
     #[test]

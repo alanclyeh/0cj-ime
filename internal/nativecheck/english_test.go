@@ -117,6 +117,7 @@ func TestMixedPack(t *testing.T) {
 	for _, keys := range []string{"su3cl3", "hellosu3", "su3hello world", "i7", "i love you", "win10 usb4", "2026 3.5 10:30", "iphone", "su3https://hello.world/file", "su3C:\\Users\\hello", "qzfoobar test", "su3cl3hello>", "5pm 3d", "su3hello!", "20 ", "u2 ", "co6", "mp3", "5 ", "184", "su3abc123", "i7",
 		"3.4", "3.7", "3,472", "6/23", "4-6-1", "3.4ji3", "03:00", "04:30", "53,082", "84.73", "103,020", "846,000", "534,154", "04-06", "04/09", "2.7", "ji32.7",
 		"184su3", "u2/4", "k27", "20u4", "5g ", "3nm ", "4k ", "PS4 ", "hello3.4", "su3hello world", "hello123", "hello@world.com", "hello/world", "su3QzFoobar hello", "Q3su3", "abc/xyz ", "co6 ", "hellos u3", "OKa87", "GCP187", "GCPg4", "GCPwu0 ", "AIru/4", "Vxk7", "Q2h96", "CoWoSq06", "AI2842k7", "nina87", "kevin87", "GT1030", "GCP187@x", "GCP187_x", "qji3su3", ",2. ", "ji3,2. ",
+		"M354", "I754", "MP354", "A5 u ", "https://example.com/i7?q=A5",
 		// 罕用字、錯序聲母、數量詞、縮寫與數字標點。
 		"2k ", "32k ", "ji3n7", "6j ", "70u4", "30ru3", "60ej3", "302j4", "3602j4", "4.2u4",
 		"qji3y ", "iPhone1u3rul4", "apple1u3", "google5j04", "bike1u04ru6", "i16", "2u49h4", "g;4j38g6",
@@ -128,7 +129,7 @@ func TestMixedPack(t *testing.T) {
 		r.keys(s, "="+keys, "Enter")
 		r.save()
 	}
-	for _, word := range []string{"gcp187", "nina87", "su3", "20 ", "mp3", "i7", "k27", "15 jo4", "i16", "cl3k27", "30ru3"} {
+	for _, word := range []string{"gcp187", "nina87", "su3", "20 ", "mp3", "m3", "m4", "i7", "i3", "A5 ", "k27", "15 jo4", "i16", "cl3k27", "30ru3"} {
 		if numbers && word == "30ru3" {
 			continue
 		}
@@ -150,6 +151,17 @@ func TestMixedNumberPack(t *testing.T) {
 	cases := []example{
 		{"3ej3", "3股"}, {"3ru6", "3級"},
 		{"216vu;427sj/416cl43x.6", "216巷27弄16號3樓"},
+		{"n0 vu;4j3sj/4fu cl4-4x.6", "三巷五弄七號二樓"},
+		{"n0 vu;4j3xj/4fu cl4-4x.6", "三巷五弄七號二樓"},
+		{"5j/ g0 xj4n0 2j04-4g6j3vu;4", "中山路三段二十五巷"},
+		{"aup6g/ ru, n0 vu;4", "民生街三巷"},
+		{"y4u.6-4xj4xu.4vu;4", "自由二路六巷"},
+		{"5j/ g0 u xj4n0 vu;4", "中山一路三巷"},
+		{"5k4n0 vu;4j3cl4ej/ 1j4", "這三項五號公布"},
+		{"ej/4n0 vu;4", "共三項"}, {"2u4n0 vu;4", "第三項"},
+		{"n0 vu;4", "三項"}, {"j3sj/4", "舞弄"},
+		{"2/ xj4n0 vu;4", "登錄三項"}, {"283nj04ru, n0 vu;4ej/ yji4", "打算接三項工作"},
+		{"5j03vu;4u cl4tk ", "轉向一號車"},
 		{"ej/43vu;4", "共3項"}, {"2u42vu;4", "第2項"}, {"3zp4", "3份"}, {"3zp ", "3分"},
 		{"31u32", "3比2"}, {"3 1u3 2", "3 比 2"},
 	}

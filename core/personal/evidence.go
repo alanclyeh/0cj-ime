@@ -75,9 +75,6 @@ func (m *Model) AdvanceTime(now int64) {
 	for k, v := range s.Uni {
 		s.Uni[k] = v * factor
 	}
-	for k, v := range s.CangjiePairs {
-		s.CangjiePairs[k] = v * factor
-	}
 	for k, v := range s.BiReadings {
 		s.BiReadings[k] = v.scaled(factor)
 	}

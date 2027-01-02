@@ -20,7 +20,7 @@ const width = {
 };
 // #365：自動加空格是三選一（關閉／中英文之間／中英文與數字之間）。
 const space = {
-  key: 'cjk-latin-space', label: '自動加空格', description: '送出時在中文與英文、數字之間補半形空格；切換中英接著打，只有 macOS 會補。',
+  key: 'cjk-latin-space', label: '自動加空格', description: '送出時在中文與英文、數字之間補半形空格，只看同一次送出的字。',
   values: ['off', 'on', 'all'], value: 'off', value_labels: { off: '關閉', on: '中英文之間', all: '中英文與數字之間' },
   value_hints: { on: '「用Python寫」送出「用 Python 寫」，數字旁不補。', all: '「第2版」送出「第 2 版」；沒在組字時打的數字不補。' },
   keywords: ['空白', '間距', '排版', '盤古'],
@@ -38,7 +38,7 @@ const shiftSpace = {
 const layout = {
   key: 'keyboard-layout', label: '鍵盤排列', description: '注音鍵盤的排列方式。', values: ['standard', 'eten', 'hsu', 'pinyin'], value: 'standard',
   value_labels: { standard: '標準', eten: '倚天 41 鍵', hsu: '許氏', pinyin: '漢語拼音' },
-  value_hints: { standard: '大千式，最常見的注音鍵盤。', eten: '= 是 ㄦ、\' 是 ㄘ，頓號改按 \\；這時沒有 Emoji 選單與中英混打。' }, keywords: ['配置', '鍵位', 'Layout'],
+  value_hints: { standard: '大千式，最常見的注音鍵盤。', eten: '= 是 ㄦ、\' 是 ㄘ，頓號改按 \\，符號表按 = 開 Emoji。' }, keywords: ['配置', '鍵位', 'Layout'],
 };
 const toggle = { key: 'toggle-key', label: '中英切換鍵', description: '單按哪個 Shift 切換注音和英文。', values: ['right', 'both', 'left', 'none'], value: 'right',
   value_labels: { right: '右 Shift', both: '左右 Shift', left: '左 Shift', none: '不用 Shift' }, keywords: ['中文', '快速鍵', '熱鍵'] };
@@ -93,7 +93,7 @@ test('反灰停用的項目照樣找得到：帶停用原因，值是實際使�
   assert.strictEqual(entry.reason, '所有符號鍵打半形時固定開啟');
   assert.strictEqual(entry.value, '開啟'); // 設定檔裡是 off，固定開啟
   // 沒有 effective 的停用開關畫成關閉；設定檔裡的值不動。
-  assert.strictEqual(S.itemEntry({ key: 'mixed-input', label: '中英混打', values: ['on', 'off'], value: 'on', disabled: true, disabled_reason: '倚天 41 鍵時關閉' }, 'mode', VALUE).value, '關閉');
+  assert.strictEqual(S.itemEntry({ key: 'mixed-input', label: '中英混打', values: ['on', 'off'], value: 'on', disabled: true, disabled_reason: '許氏排列時關閉' }, 'mode', VALUE).value, '關閉');
   // 多選一停用時也照 effective。
   assert.strictEqual(S.itemEntry({ key: 'start-mode', label: '開始時的中英模式', values: ['zhuyin', 'english'], value: 'english', effective: 'zhuyin', disabled: true,
     disabled_reason: '不用 Shift 切換時固定從注音開始', value_labels: { zhuyin: '注音', english: '英文' } }, 'mode', VALUE).value, '注音');

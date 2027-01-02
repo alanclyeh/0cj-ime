@@ -29,6 +29,7 @@ struct Snapshot {
     std::vector<Segment> preedit;
     int cursorRune = 0;
     std::string suggestion;
+    bool suggestionRight = false; // 用 → 接受提示（suggestion_key），不是 Tab
     std::vector<std::pair<int, std::string>> candidates; // （ID, 文字），目前這一頁
     std::vector<std::string> candidateNotes; // 與 candidates 等長的低調附註；模糊音近音為「近音 ㄓ ㄕˋ」，其餘為空字串
     // 與 candidates 等長的鍵標（#112）：核心給的選字鍵（1、q、;）；舊核心沒有時依位置 1–0，英文模式的補字候選為空字串（不畫）。
@@ -37,10 +38,12 @@ struct Snapshot {
     int columns = 1;
     int highlight = 0; // 反白的候選在 candidates 裡的索引
 	std::string candidateTitle;
+    bool preview = false;
     std::vector<std::string> notices;
     // 中英混打時照字面顯示、按空白會組成中文的數字按鍵的讀音（20 → ㄉㄢ，#162）；沒有時為空。
     std::string readingHint;
     bool english = false; // true 為英文；有組字時英數留在框內，空白時放行
+    bool zhuyin = false; // 只有引擎明確回報注音才能解除大寫鎖定（#477）
     bool englishPending = false;
     bool capsLock = false; // 引擎記得的 Caps Lock 狀態（caps_lock，#173）
     // 送出的文字目前會轉成簡體（output_simplified，#169）。只有回報 output_simplified_live 的引擎才有這一項。
@@ -55,6 +58,25 @@ struct Snapshot {
     std::string text() const;
     // cursorByte 是游標在 text() 中的 UTF-8 位元組位置（Fcitx 的 Text 以位元組計）。
     int cursorByte() const;
+};
+
+// 只保留目前預覽頁的候選 ID，換頁或收起就更新。Fcitx5 用 XKB 鍵碼，數字列 1–0 是 10–19。
+class PreviewKeys {
+public:
+    void update(const Snapshot &snap) {
+        ids_.clear();
+        if (snap.preview) {
+            for (const auto &item : snap.candidates) { ids_.push_back(item.first); }
+        }
+    }
+
+    int match(unsigned int code, bool shiftOnly) const {
+        if (!shiftOnly || code < 10 || code > 19 || code - 10 >= ids_.size()) { return -1; }
+        return ids_[code - 10];
+    }
+
+private:
+    std::vector<int> ids_;
 };
 
 // 中英切換鍵（health 的 left_shift、right_shift、shift_tap_ms，#117）。引擎不可用或舊版引擎沒有某一項時：
@@ -75,6 +97,12 @@ public:
     Snapshot handle(const nlohmann::json &request);
 
     Snapshot key(const std::string &key) { return handle({{"type", "key"}, {"key", key}}); }
+    // 這個輸入框用哪一種輸入法："" 是注音，其他是 internal/product 的 Kind，例如 "quick" 是速成（proto 的 kind）。
+    // 換種類時丟掉舊 session，下一個請求以新的種類重開，中英回到開始時的模式。呼叫端先送出組字（deactivate）。
+    void setKind(const std::string &kind);
+    // 引擎不支援這個種類，或資料包沒有它的詞庫。這時按鍵一律放行，不會用注音代打；引擎重啟後重新確認。
+    bool kindUnavailable() const { return kindFailed_; }
+
     // 單按 Shift 切換中英。上一次切換之後沒有任何按鍵或其他請求時帶 restore，
     // 核心才放回切到英文時清掉的未打完注音（#90 防誤觸）。
     Snapshot toggle() {
@@ -115,7 +143,9 @@ public:
     // 換到這個輸入框時中／英指示立刻是共用的模式，不必等第一個按鍵。
     // 設定程式改了設定（例如鍵盤排列）時引擎會重啟、舊連線跟著斷：聚焦時先看連線還在不在，斷了就連上已在執行的
     // 引擎重開 session（Client::refresh，不為此啟動 0c-server），open 回覆的設定才是新的（#357）。
-    Snapshot activate();
+    // #477：只有主動選用靈犀時才需要在冷啟動確認設定和模式。一般聚焦不動系統的大寫鎖定。
+    Snapshot activate(bool selected = false);
+    bool clearCapsAfterSwitch(const Snapshot &target, bool (*unlock)());
     // 不把前文確認寫進重播；連線改變即失效。
     bool documentContext(uint64_t token) {
         if (!documentContextEnabled_ || id_ == 0) { return false; }
@@ -130,8 +160,6 @@ public:
         const std::string l = serverInfo_.value("keyboard_layout", "");
         return l == "pinyin" || l == "xiaohe"; // 雙拼也是拼音
     }
-    // 引擎目前的鍵盤排列是倉頡三代：同一處文字寫「倉頡」。快取方式同 pinyin()。
-    bool cangjie() const { return serverInfo_.value("keyboard_layout", "") == "cangjie"; }
     // 引擎目前載入的中英切換鍵設定（toggle-key，#117）。每次向引擎查詢，設定套用（引擎重啟）後立即生效。
     ShiftKeys shiftKeys();
     // 引擎是否認得 0.2.0 的加詞與反悔鍵名（open 回覆的 vocab_keys，#123）。值隨 session 快取，
@@ -170,7 +198,9 @@ public:
     void presented(uint64_t sequence, int64_t duration);
 
 private:
+    bool capsOffOnZhuyin() const;
     bool ensureOpen();
+    void closeSession();
     Snapshot parse(const nlohmann::json &reply);
     uint64_t traceRequest(const nlohmann::json &request, const nlohmann::json &after,
                           int64_t started, int attempts, unsigned generationBefore, int64_t engineUS = -1);
@@ -184,6 +214,8 @@ private:
     // 僅供斷線復原比對，與 trace 開關無關；同組字重播日誌一起清除。
     nlohmann::json replayView_, recovered_;
     nlohmann::json serverInfo_ = nlohmann::json::object();
+    std::string kind_;        // setKind
+    bool kindFailed_ = false; // 這一代連線的引擎開不了 kind_
     uint64_t id_ = 0;
     unsigned gen_ = 0;
     bool englishPending_ = false;

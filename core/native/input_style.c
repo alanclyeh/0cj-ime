@@ -1,4 +1,5 @@
 #include "session_internal.h"
+#include "zigen.h"
 #include "third_party/yyjson/yyjson.h"
 #include "scalar.h"
 
@@ -44,19 +45,30 @@ bool zc_ms_raw(char key) {
 }
 
 zc_idle_keys zc_style_keys(const zc_options *o) {
-    bool mixed=o->layout==ZC_STANDARD && o->mixed_input && (!o->toneless || o->mixed_with_toneless);
+    zc_options root;
+    if (o->kind!=ZC_KIND_ZHUYIN) {
+        root=*o;
+        zc_root_options(&root);
+        o=&root;
+    }
+    bool mixed=(o->layout==ZC_STANDARD || o->layout==ZC_ETEN) && o->mixed_input && (!o->toneless || o->mixed_with_toneless);
     zc_idle_keys keys={.tone_mark=!mixed};
     size_t n=0,w=0;
     for (char k='!'; k<='~'; ++k) {
         bool phonetic=zc_phonetic_key(o->layout,k);
         bool punct=zc_punct(o->layout,k)!=NULL;
         bool use=phonetic || punct || k=='`' || (k=='=' && !o->disable_emoji) ||
-                 ((zc_pinyin_family(o->layout) || o->layout==ZC_CANGJIE) && k>='a' && k<='z') || (o->layout==ZC_CANGJIE && k=='*');
+                 (o->layout>=ZC_PINYIN && !o->table && k>='a' && k<='z');
         // 全形時原本交還宿主的可見鍵也要接收，交由 style_key 轉全形。
         keys.full_width[w++]=k;
+        // 碼表的字根鍵一定要收，不受標點寬度與標點操作影響。不能當第一碼的（行列的數字）沒在打字時還是原本的鍵。
+        if (o->table && (zc_table_root(o->table,k) || zc_direct_key(o,k))) {
+            keys.idle[n++]=k;
+            continue;
+        }
         if (!use && !(mixed && !strchr("=+*%$#@|",k))) continue;
         if (o->style.punctuation==ZC_PUNCT_MS && zc_ms_raw(k)) continue;
-        if (punct && (o->all_symbols_halfwidth || (o->shift_symbol_halfwidth &&
+        if (punct && (zc_keycap_halfwidth(o,k) || (o->shift_symbol_halfwidth &&
             (strchr("~!@#$%^&*()_+{}|:?",k) || (o->layout>=ZC_PINYIN && strchr("<>\"",k)))))) continue;
         keys.idle[n++]=k;
     }

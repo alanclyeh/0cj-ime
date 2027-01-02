@@ -67,6 +67,10 @@ func printSettings() error {
 
 // listSettings 寫出每一項設定的值與簡短說明；path 是下次修改儲存的位置。
 func listSettings(w io.Writer, r settings.Report, path string) {
+	if product.Zigen {
+		listItems(w, r, path)
+		return
+	}
 	s := r.Settings
 	fmt.Fprintf(w, "設定檔：%s\nselection=%s（neural：神經選字；statistical：只用統計引擎）\npunctuation=%s（提交時補標點，Beta）\ndocument-context=%s（依自己剛提交的文字選字）\n",
 		r.Path, s.Selection, onOff(s.Punctuation), onOff(s.DocumentContext))
@@ -88,6 +92,7 @@ func listSettings(w io.Writer, r settings.Report, path string) {
 	fmt.Fprintf(w, "candidate-cursor=%s（修改游標前方／後方字詞）\n", s.CandidateCursor)
 	fmt.Fprintf(w, "advance-after-select=%s（選字後游標移到下一個字）\n", onOff(s.AdvanceAfterSelect))
 	fmt.Fprintf(w, "chinese-completion=%s（顯示中文補全提示）\n", onOff(s.ChineseCompletion))
+	fmt.Fprintf(w, "auto-candidates=%s（組字時自動顯示候選，Shift＋數字選字）\n", onOff(s.AutoCandidates))
 	fmt.Fprintf(w, "right-accepts-rewrite=%s（游標在組字最後時 → 也接受會改已打文字的建議，同 Tab；off 只有 Tab 能接受）\n", onOff(s.RightAcceptsRewrite))
 	fmt.Fprintf(w, "candidate-layout=%s（選字排列）\nemoji-shortcut=%s（表情自選快捷鍵）\n", s.CandidateLayout, s.EmojiShortcut)
 	fmt.Fprintf(w, "emoji-equals-first=%s（將 = 放在 Emoji 第一項）\n", onOff(s.EmojiEqualsFirst))
@@ -96,24 +101,35 @@ func listSettings(w io.Writer, r settings.Report, path string) {
 	fmt.Fprintf(w, "selection-keys=%s（選字鍵：1234567890、1234qweras、asdfghjkl;、qwerasdfzx 或 asdfzxcvbn；換成字母時數字仍照位置選字）\n", s.SelectionKeys)
 	fmt.Fprintf(w, "ctrl-punctuation=%s（注音模式按 Ctrl＋, . ' ; 與 Ctrl＋Shift＋/ 1 ; 9 0 打全形標點；關閉時交給應用程式）\n", onOff(s.CtrlPunctuation))
 	symbolWidth, _ := s.Value("shift-symbol-halfwidth")
-	fmt.Fprintf(w, "shift-symbol-halfwidth=%s（標點寬度：off 全形標點；on Shift＋符號打半形，例如 Shift＋, 打 ,、Shift＋9 打 (，[ ] 照舊打「」；all 所有符號鍵打按鍵上的字，例如 Shift＋- 打 _、[ 打 [，這時 Ctrl＋標點固定開、聲調選填暫停。全形改按 Ctrl＋符號或 ↓）\n", symbolWidth)
+	fmt.Fprintf(w, "shift-symbol-halfwidth=%s（標點寬度：off 全形標點；on Shift＋符號打半形，例如 Shift＋, 打 ,、Shift＋9 打 (，[ ] 照舊打「」；all 所有符號鍵打按鍵上的字，例如 Shift＋- 打 _、[ 打 [，這時 Ctrl＋標點固定開、標準注音的聲調選填暫停。全形改按 Ctrl＋符號或 ↓）\n", symbolWidth)
+	fmt.Fprintf(w, "halfwidth-backslash=%s（反斜線鍵輸出 \\）\n", onOff(s.HalfwidthBackslash))
+	fmt.Fprintf(w, "halfwidth-underscore=%s（Shift＋- 輸出 _）\n", onOff(s.HalfwidthUnderscore))
+	fmt.Fprintf(w, "halfwidth-double-quote=%s（Shift＋' 輸出 \"）\n", onOff(s.HalfwidthDoubleQuote))
+	if product.Zigen {
+		dayiKeys, _ := s.Value("dayi-keys")
+		fmt.Fprintf(w, "dayi-keys=%s（大易沒在打字時的 ' [ ] - \\ `：punctuation 打 ，。？、；：；address 打 號路街鄉鎮巷）\n", dayiKeys)
+	}
 	cjkSpace, _ := s.Value("cjk-latin-space")
 	fmt.Fprintf(w, "cjk-latin-space=%s（自動加空格：off 不補；on 送出時在中文字和英文字母相連處補半形空格，例如「用Python寫」送出「用 Python 寫」，數字旁不補；all 數字旁也補，例如「第2版」送出「第 2 版」、「有50%%的人」送出「有 50%% 的人」。已有空格與標點旁不補，也不跟前面已送出的字補；數字要在組字裡打才補得到；「我的片語」照原樣送出）\n", cjkSpace)
 	fmt.Fprintf(w, "zhuyin-error-hint=%s（打錯注音時提示：按了聲調但讀音沒有字時不收聲調、注音留著修改並提示；緊接著再按同一個聲調照舊留下注音；中英混打與不打聲調時不作用）\n", onOff(s.ZhuyinErrorHint))
-	fmt.Fprintf(w, "cangjie-hide-rare=%s（隱藏罕用字：倉頡先不列語料裡幾乎沒出現過的字，按 Tab 展開；碼只有罕用字時照常列出；其他鍵盤排列不作用）\n", onOff(s.CangjieHideRare))
-	fmt.Fprintf(w, "cangjie-typo-guess=%s（打錯碼時猜字：倉頡碼看得出打錯時列出改一鍵就能打出的字，選了才送出；只在倉頡三代有效）\n", onOff(s.CangjieTypoGuess))
 	fmt.Fprintf(w, "personal-learning=%s（記住我選的字詞：關閉時照常選字、神經選字與已學到的照常使用，只是不再記下新的選擇、英文單字和最近用過的符號；我的詞彙不受影響）\n", onOff(s.PersonalLearning))
 	if settings.CapsLockEnglishSetting(runtime.GOOS) {
 		fmt.Fprintf(w, "caps-lock-english=%s（Caps Lock 開著時直接打英文：字母大寫、數字與符號半形，關掉回到注音；關閉時注音模式不理 Caps Lock）\n", onOff(s.CapsLockEnglish))
+	}
+	if !product.Zigen {
+		fmt.Fprintf(w, "caps-lock-off-on-zhuyin=%s（切回注音時關閉 Caps Lock）\n", onOff(s.CapsLockOffOnZhuyin))
 	}
 	if settings.ModeSwitchHintSetting(runtime.GOOS) {
 		fmt.Fprintf(w, "mode-switch-hint=%s（切換中英時在游標旁提示：單按 Shift 或開關 Caps Lock 時在游標旁短暫顯示「中」或「英」）\n", onOff(s.ModeSwitchHint))
 	}
 	if settings.CandidateSizeSetting(runtime.GOOS) {
 		fmt.Fprintf(w, "candidate-size=%s（候選字大小：standard 標準 18 點；large 大 24 點；extra-large 特大 32 點。選字鍵、附註、頁碼與提示一起放大）\n", s.CandidateSize)
+		if !product.Zigen {
+			fmt.Fprintf(w, "candidate-rows=%s（多排的排數：2、4 或 6；選字排列是多排時才作用，四排以上時選字鍵標在反白所在的兩排）\n", s.CandidateRows)
+		}
 	}
-	fmt.Fprintf(w, "toneless=%s（不打聲調也能選字：沒打聲調的字依前後文決定，有打的照聲調，組字中的 ' 切字；在標準排列、漢語拼音與小鶴雙拼有效，小鶴雙拼每兩鍵就換成字、音節後可打 1–5 補聲調；開啟時中英混打停用）\n", onOff(s.Toneless))
-	fmt.Fprintf(w, "keyboard-layout=%s（鍵盤排列：standard 標準；eten 倚天 41 鍵，這時不提供 Emoji 選單與中英混打；hsu 許氏，這時不提供中英混打；pinyin 漢語拼音，數字標調、這時不提供中英混打；xiaohe 小鶴雙拼，每兩鍵一個音節、聲調同漢語拼音，這時不提供中英混打；cangjie 倉頡三代，字母是倉頡碼、選好就送出，這時不提供中英混打與不打聲調）\n", s.KeyboardLayout)
+	fmt.Fprintf(w, "toneless=%s（不打聲調也能選字：沒打聲調的字依前後文決定，有打的照聲調。標準排列組字中的 ' 切字，倚天 41 鍵的 ' 是 ㄘ，補聲調就能切字。漢語拼音與小鶴雙拼也適用，小鶴雙拼每兩鍵就換成字、音節後可打 1–5 補聲調；開啟時中英混打停用）\n", onOff(s.Toneless))
+	fmt.Fprintf(w, "keyboard-layout=%s（鍵盤排列：standard 標準；eten 倚天 41 鍵，符號表按 = 開 Emoji；hsu 許氏，這時不提供中英混打；pinyin 漢語拼音，數字標調、這時不提供中英混打；xiaohe 小鶴雙拼，每兩鍵一個音節、聲調同漢語拼音，這時不提供中英混打）\n", s.KeyboardLayout)
 	for _, it := range s.Items() {
 		if strings.HasPrefix(it.Key, "style-") {
 			fmt.Fprintf(w, "%s=%s（%s）\n", it.Key, it.Value, it.Label)
@@ -152,7 +168,7 @@ func setCommand(args []string) error {
 	}
 	notice := func(body string) {
 		if o.notify {
-			if err := notify(autoupdate.Notice{Title: product.Title + "設定", Body: body}); err != nil {
+			if err := notify(autoupdate.Notice{Title: product.Settings, Body: body}); err != nil {
 				fmt.Fprintln(os.Stderr, "無法顯示設定通知：", err)
 			}
 		}
@@ -160,7 +176,7 @@ func setCommand(args []string) error {
 	res, err := runSet(basePath(), dialEngine, o, notice)
 	for _, p := range o.pairs {
 		if err == nil && p[0] == settings.PreviewRetiredKey { // 舊腳本照常能跑，但說明它已不需要（stdout 的格式不變）
-			fmt.Fprintln(os.Stderr, "0c-update:", settings.PreviewRetiredNote)
+			fmt.Fprintln(os.Stderr, product.ID+"-update:", settings.PreviewRetiredNote)
 		}
 	}
 	if err != nil {
@@ -208,9 +224,12 @@ func onOff(v bool) string {
 }
 func run(args []string) error {
 	if len(args) == 0 {
-		return fmt.Errorf("用法：0c-update status|settings|profile|set|models|vocab|api|personal|open-settings|engine|auto|finish|mode|pause|resume|snooze|schedule|verify|check|notes|download|download-now|apply|install|rollback|uninstall|bundle [選項]")
+		return errors.New(usage())
 	}
 	action := args[0]
+	if notInProduct(action) {
+		return fmt.Errorf("未知命令：%s", action)
+	}
 	switch action {
 	case "selftest":
 		// #293：新版更新器換上穩定副本前的自我測試。只讀，不經過下面的帳號轉換與交給其他安裝的步驟。
@@ -251,6 +270,10 @@ func run(args []string) error {
 		return personalCommand(args[1:])
 	case "api": // AI 助手的本機 API（#126）
 		return apiCommand(args[1:])
+	case "input-methods": // 倉頡與速成的加入（#433，只有靈犀字根）
+		return inputMethodsCommand(args[1:], os.Stdout)
+	case "tables": // 使用者匯入的碼表（#463，只有靈犀字根）
+		return tablesCommand(args[1:], os.Stdout)
 	case "open-settings":
 		return openSettings(args[1:])
 	case "download-now":
@@ -353,7 +376,7 @@ func run(args []string) error {
 			if version == "" {
 				version = "（版本未知）"
 			}
-			fmt.Printf(product.LongTitle+"：%s\n平台：%s/%s\n更新：由系統套件管理員更新\n", version, runtime.GOOS, runtime.GOARCH)
+			fmt.Printf(product.Name+"（"+product.ID+"）：%s\n平台：%s/%s\n更新：由系統套件管理員更新\n", version, runtime.GOOS, runtime.GOARCH)
 			printInstalls(os.Stdout, installList())
 			printModelStatus(os.Stdout, modelStatus(dialEngine))
 			return nil
@@ -361,7 +384,7 @@ func run(args []string) error {
 		if version == "" {
 			version = "尚未有版本收據"
 		}
-		fmt.Printf(product.LongTitle+"：%s\n平台：%s/%s\n收據：%s\n", version, runtime.GOOS, runtime.GOARCH, receiptPath())
+		fmt.Printf(product.Name+"（"+product.ID+"）：%s\n平台：%s/%s\n收據：%s\n", version, runtime.GOOS, runtime.GOARCH, receiptPath())
 		if line := installIntegrity(); line != "" {
 			fmt.Println(line)
 		}
@@ -387,7 +410,7 @@ func run(args []string) error {
 		// 排程沒移除時照樣請引擎結束、清掉穩定副本，最後再回報錯誤（Windows 的排程刪除改為照實回報，#284）。
 		scheduleErr := removeSchedule()
 		removeResidentEngine()
-		// 排程使用的穩定副本；正在執行時（Windows）刪不掉就留著，重新安裝時會被取代。
+		// 排程使用的穩定副本。Windows 上多半就是它在執行解除安裝，刪不掉自己：由結束前啟動的背景清理接著移除（prune）。
 		_ = os.RemoveAll(filepath.Join(basePath(), "bin"))
 		return scheduleErr
 	case "install", "verify":
@@ -421,7 +444,7 @@ func run(args []string) error {
 			return err
 		}
 		if action == "verify" {
-			fmt.Printf("已驗證"+product.Title+" %s（%s，%s/%s）\n", r.Version, r.Channel, r.OS, r.Arch)
+			fmt.Printf("已驗證"+product.Name+" %s（%s，%s/%s）\n", r.Version, r.Channel, r.OS, r.Arch)
 			return nil
 		}
 		if err = canInstall(r, *channel, *allowDowngrade); err != nil {
@@ -542,7 +565,7 @@ func main() {
 	flush := installerOutput()
 	err := run(os.Args[1:])
 	if err != nil && !errors.Is(err, errReported) { // JSON 模式已把錯誤輸出到 stdout
-		fmt.Fprintln(os.Stderr, "0c-update:", err)
+		fmt.Fprintln(os.Stderr, product.ID+"-update:", err)
 	}
 	launchPrune() // 安裝、回復、解除安裝成功過才有；其餘步驟都做完了，最後才啟動（#179）
 	flush()

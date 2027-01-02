@@ -16,6 +16,7 @@ import (
 	"github.com/0c-biggo/0c-ime/core/fuzzy"
 	"github.com/0c-biggo/0c-ime/internal/autoupdate"
 	"github.com/0c-biggo/0c-ime/internal/models"
+	"github.com/0c-biggo/0c-ime/internal/product"
 	"github.com/0c-biggo/0c-ime/internal/settings"
 	"github.com/0c-biggo/0c-ime/internal/userlock"
 )
@@ -134,14 +135,16 @@ type settingsItem struct {
 }
 
 type settingsDoc struct {
-	Profiles       settings.ProfileView `json:"profiles"`
-	Schema         int                  `json:"schema"`
-	OK             bool                 `json:"ok"`
-	File           fileView             `json:"file"`
-	Engine         engineView           `json:"engine"`
-	Items          []settingsItem       `json:"items"`
-	PendingRestart bool                 `json:"pending_restart"`
-	Features       features             `json:"features"`
+	Product productView `json:"product"`
+	// Profiles 是輸入習慣；靈犀字根沒有，不帶這個欄位。
+	Profiles       *settings.ProfileView `json:"profiles,omitempty"`
+	Schema         int                   `json:"schema"`
+	OK             bool                  `json:"ok"`
+	File           fileView              `json:"file"`
+	Engine         engineView            `json:"engine"`
+	Items          []settingsItem        `json:"items"`
+	PendingRestart bool                  `json:"pending_restart"`
+	Features       features              `json:"features"`
 }
 
 // features 是 0.2.0 的介面入口（#128）。開發期間由內部開關控制，0.2.0 起恆為 true；設定程式與外殼仍依此
@@ -155,6 +158,14 @@ type features struct {
 	UpdateMode bool `json:"update_mode,omitempty"`
 	// UpdateNotes：0c-update notes -json（#410）；設定程式看到它才在更新頁列新版內容（不認得的舊版 0c-update 沒有這個命令）。
 	UpdateNotes bool `json:"update_notes,omitempty"`
+	// Models、Profiles：有沒有「模型」與「輸入習慣」。靈犀字根是 false（#433）；設定程式看到 false 才藏起來，
+	// 舊版 0c-update 沒有這兩個欄位時照樣顯示。
+	Models   bool `json:"models"`
+	Profiles bool `json:"profiles"`
+	// InputMethods：0c-update input-methods（#433，只有靈犀字根）；設定程式看到它才在總覽列「倉頡與速成」。
+	InputMethods bool `json:"input_methods,omitempty"`
+	// Tables：0c-update tables（#463，只有靈犀字根）；設定程式看到它才顯示匯入碼表。
+	Tables bool `json:"tables,omitempty"`
 	// 引擎服務（#120，只在 status -json）：是否常駐（0.2.0 起恆為 true）、定義是否存在（installed／absent）與服務管理員的狀態。
 	EngineService      bool   `json:"engine_service,omitempty"`
 	EngineServiceState string `json:"engine_service_state,omitempty"`
@@ -162,13 +173,19 @@ type features struct {
 }
 
 func featuresOf() features {
-	return features{Vocab: true, PersonalReset: true, UpdateMode: true, UpdateNotes: true}
+	f := features{UpdateMode: true, UpdateNotes: true, Vocab: true, PersonalReset: true}
+	if product.Zigen {
+		f.InputMethods, f.Tables = true, true
+		return f
+	}
+	f.Models, f.Profiles = true, true
+	return f
 }
 
 // runningValues 把引擎 health 回報的啟動配置換成設定的命令列寫法；沒有回報的項目不出現。
 func runningValues(info map[string]string) map[string]string {
 	out := map[string]string{}
-	for _, key := range []string{"candidate-cursor", "candidate-layout", "candidate-size", "emoji-shortcut", "keyboard-layout", "toggle-key", "shift-tap-ms", "mode-memory", "start-mode", "selection-keys"} {
+	for _, key := range []string{"candidate-cursor", "candidate-layout", "candidate-size", "candidate-rows", "emoji-shortcut", "keyboard-layout", "toggle-key", "shift-tap-ms", "mode-memory", "start-mode", "selection-keys"} {
 		if value := info[strings.ReplaceAll(key, "-", "_")]; value != "" {
 			out[key] = value
 		}
@@ -206,6 +223,12 @@ func runningValues(info map[string]string) map[string]string {
 	case "false":
 		out["chinese-completion"] = "off"
 	}
+	switch info["auto_candidates"] {
+	case "true":
+		out["auto-candidates"] = "on"
+	case "false":
+		out["auto-candidates"] = "off"
+	}
 	switch info["right_accepts_rewrite"] {
 	case "true":
 		out["right-accepts-rewrite"] = "on"
@@ -239,6 +262,20 @@ func runningValues(info map[string]string) map[string]string {
 	case "false":
 		out["shift-symbol-halfwidth"] = "off"
 	}
+	for _, key := range []string{"halfwidth-backslash", "halfwidth-underscore", "halfwidth-double-quote"} {
+		switch info[strings.ReplaceAll(key, "-", "_")] {
+		case "true":
+			out[key] = "on"
+		case "false":
+			out[key] = "off"
+		}
+	}
+	switch info["dayi_address"] { // 只有靈犀字根的引擎回報
+	case "true":
+		out["dayi-keys"] = "address"
+	case "false":
+		out["dayi-keys"] = "punctuation"
+	}
 	switch info["cjk_latin_space"] { // #273
 	case "true":
 		out["cjk-latin-space"] = "on"
@@ -260,23 +297,17 @@ func runningValues(info map[string]string) map[string]string {
 	case "false":
 		out["zhuyin-error-hint"] = "off"
 	}
-	switch info["cangjie_hide_rare"] { // 只有倉頡三代時引擎才回報
-	case "true":
-		out["cangjie-hide-rare"] = "on"
-	case "false":
-		out["cangjie-hide-rare"] = "off"
-	}
-	switch info["cangjie_typo_guess"] {
-	case "true":
-		out["cangjie-typo-guess"] = "on"
-	case "false":
-		out["cangjie-typo-guess"] = "off"
-	}
 	switch info["caps_lock_english"] { // #173
 	case "true":
 		out["caps-lock-english"] = "on"
 	case "false":
 		out["caps-lock-english"] = "off"
+	}
+	switch info["caps_lock_off_on_zhuyin"] {
+	case "true":
+		out["caps-lock-off-on-zhuyin"] = "on"
+	case "false":
+		out["caps-lock-off-on-zhuyin"] = "off"
 	}
 	switch info["mode_switch_hint"] { // #388：只有 macOS 列這一項；舊引擎沒有回報時不比較
 	case "true":
@@ -349,7 +380,7 @@ func buildSettingsDoc(base string, dial autoupdate.Dialer) settingsDoc {
 	if err != nil {
 		file.Error = err.Error()
 	}
-	doc := settingsDoc{Schema: contractSchema, OK: true, File: file, Engine: engineView{State: "not_running"}, Features: featuresOf()}
+	doc := settingsDoc{Product: thisProduct, Schema: contractSchema, OK: true, File: file, Engine: engineView{State: "not_running"}, Features: featuresOf()}
 	var running map[string]string
 	info, up, herr := autoupdate.Health(dial)
 	switch {
@@ -359,14 +390,22 @@ func buildSettingsDoc(base string, dial autoupdate.Dialer) settingsDoc {
 		doc.Engine = engineView{State: "running", Version: info["version"]}
 		running = runningValues(info)
 	}
-	doc.Profiles = r.Settings.Profiles()
-	if up && herr == nil {
-		doc.Profiles.Running = info["input_profile"]
-		doc.Profiles.Pending = info["input_profile_fingerprint"] != "" && info["input_profile_fingerprint"] != r.Settings.ProfileFingerprint()
-		doc.PendingRestart = doc.Profiles.Pending
+	// 操作規則（style-*）引擎不逐項回報，以整份的指紋判斷有沒有套用；沒有輸入習慣可選的靈犀字根也一樣。
+	doc.PendingRestart = up && herr == nil && info["input_profile_fingerprint"] != "" && info["input_profile_fingerprint"] != r.Settings.ProfileFingerprint()
+	if !product.Zigen {
+		profiles := r.Settings.Profiles()
+		if up && herr == nil {
+			profiles.Running, profiles.Pending = info["input_profile"], doc.PendingRestart
+		}
+		doc.Profiles = &profiles
 	}
 	for _, it := range r.Settings.Items() {
 		item := settingsItem{Item: it}
+		// #477 只有本機 X11 外殼可以操作系統鎖定。保留偏好，回到 X11 後可再使用。
+		if it.Key == "caps-lock-off-on-zhuyin" && runtime.GOOS == "linux" &&
+			(os.Getenv("XDG_SESSION_TYPE") == "wayland" || os.Getenv("WAYLAND_DISPLAY") != "" || os.Getenv("WAYLAND_SOCKET") != "") {
+			item.Disabled, item.DisabledReason = true, "Wayland 不支援"
+		}
 		if v, ok := running[it.Key]; ok {
 			item.Running = &v
 			want := it.Value
@@ -390,7 +429,7 @@ type setOptions struct {
 	repair bool // 設定檔壞掉時改名保留，從預設值重新開始
 }
 
-const setUsage = "用法：0c-update set selection neural|statistical、set punctuation on|off、set document-context on|off、set mixed-input on|off、set english-autocomplete on|off、set left-shift on|off、set shift-tap-ms 200|300|400|500|600、set esc-clear on|off、set space-selects on|off、set candidate-cursor before|after、set advance-after-select on|off、set chinese-completion on|off、set right-accepts-rewrite on|off、set output-simplified on|off、set simplified-hotkey on|off、set ctrl-punctuation on|off、set shift-symbol-halfwidth off|on|all、set cjk-latin-space off|on|all、set zhuyin-error-hint on|off、set cangjie-typo-guess on|off、set cangjie-hide-rare on|off、set personal-learning on|off、set caps-lock-english on|off（Windows、Linux）、set mode-switch-hint on|off（macOS）、set candidate-size standard|large|extra-large（macOS、Windows）、set toneless on|off、set keyboard-layout standard|eten|hsu|pinyin|xiaohe|cangjie、set fuzzy-z-zh|fuzzy-c-ch|fuzzy-s-sh|fuzzy-en-eng off|select|auto [鍵 值 ...] [-apply] [-notify] [-json] [-repair]"
+const setUsage = "用法：" + product.ID + "-update set selection neural|statistical、set punctuation on|off、set document-context on|off、set mixed-input on|off、set english-autocomplete on|off、set left-shift on|off、set shift-tap-ms 200|300|400|500|600、set esc-clear on|off、set space-selects on|off、set candidate-cursor before|after、set advance-after-select on|off、set chinese-completion on|off、set auto-candidates on|off、set right-accepts-rewrite on|off、set output-simplified on|off、set simplified-hotkey on|off、set ctrl-punctuation on|off、set shift-symbol-halfwidth off|on|all、set halfwidth-backslash|halfwidth-underscore|halfwidth-double-quote on|off、set cjk-latin-space off|on|all、set zhuyin-error-hint on|off、set personal-learning on|off、set caps-lock-english on|off（Windows、Linux）、set caps-lock-off-on-zhuyin on|off、set mode-switch-hint on|off（macOS）、set candidate-size standard|large|extra-large（macOS、Windows）、set candidate-rows 2|4|6（macOS、Windows）、set toneless on|off、set keyboard-layout standard|eten|hsu|pinyin|xiaohe、set fuzzy-z-zh|fuzzy-c-ch|fuzzy-s-sh|fuzzy-en-eng off|select|auto [鍵 值 ...] [-apply] [-notify] [-json] [-repair]"
 
 func parseSetArgs(args []string) (setOptions, error) {
 	var o setOptions
@@ -418,6 +457,9 @@ func parseSetArgs(args []string) (setOptions, error) {
 		return o, usageError(err.Error())
 	}
 	if len(positional) < 2 || len(positional)%2 != 0 {
+		if product.Zigen {
+			return o, usageError(itemsUsage())
+		}
 		return o, usageError(setUsage)
 	}
 	for i := 0; i < len(positional); i += 2 {
@@ -483,7 +525,7 @@ func runSet(base string, dial autoupdate.Dialer, o setOptions, notice func(strin
 		if choosesToggleKey(runtime.GOOS, o.pairs) {
 			// 自己選了中英切換鍵：新版引擎啟動時不再把右 Shift 換成左右 Shift（#206）。
 			if err := settings.MarkBothShift(path); err != nil {
-				fmt.Fprintln(os.Stderr, "0c-update: 無法記下中英切換鍵的選擇：", err)
+				fmt.Fprintln(os.Stderr, product.ID+"-update: 無法記下中英切換鍵的選擇：", err)
 			}
 		}
 		return nil
@@ -615,8 +657,6 @@ func describeUpdate(v autoupdate.UpdateView) string {
 		return "尚未檢查更新。"
 	case autoupdate.CheckUpdateAvailable:
 		return fmt.Sprintf("有新版 %s。", v.Target.Version)
-	case autoupdate.CheckNoSource:
-		return v.Error + "。"
 	case autoupdate.CheckFailed:
 		return fmt.Sprintf("目前無法連線更新伺服器（%s），目前版本仍可使用；上次成功查詢：%s。", v.Error, at(v.LastSuccess))
 	}

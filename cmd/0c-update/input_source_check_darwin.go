@@ -7,7 +7,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
-	"path/filepath"
+	"strconv"
 	"syscall"
 	"time"
 
@@ -46,6 +46,24 @@ func restartTextInputMenuAgent() error {
 	return nil
 }
 
+// inputMenuCurrent：輸入法選單的系統程式是這次安裝之後才啟動的，已經讀到新的名稱，不必重啟。連續重啟的話，系統要隔約 10 秒
+// 才再啟動它，這段時間選單列沒有輸入法圖示（macOS 27.2.1）。看不出來時當成要重啟。
+func inputMenuCurrent() bool {
+	receipt, err := os.Stat(receiptPath())
+	if err != nil {
+		return false
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "/bin/ps", "-U", strconv.Itoa(os.Getuid()), "-o", "lstart=,comm=")
+	cmd.Env = append(os.Environ(), "LC_ALL=C", "TZ=UTC0")
+	out, err := cmd.Output()
+	if err != nil {
+		return false
+	}
+	return processStart(string(out), "TextInputMenuAgent").After(receipt.ModTime())
+}
+
 // secureInputOn：安全輸入開著（某個 App 呼叫了 EnableSecureEventInput）。這時系統把第三方輸入法變灰，查到的不是更新造成的。
 func secureInputOn() bool {
 	ctx, cancel := context.WithTimeout(context.Background(), ioregTimeout)
@@ -62,7 +80,7 @@ func checkInstalledInputSource(base string) {
 		return
 	}
 	app := installedApp()
-	tool := filepath.Join(app, product.MacExecutable)
+	tool := update.MacShell(app)
 	info, err := os.Stat(tool)
 	if err != nil {
 		return
@@ -97,6 +115,11 @@ func checkInstalledInputSource(base string) {
 		restartMenu: restartTextInputMenuAgent,
 		wait:        time.Sleep,
 	}, r.Version)
+	if check.reloadMenu(gate.Last, installedMethods(tool)) && !inputMenuCurrent() {
+		if err := restartTextInputMenuAgent(); err != nil {
+			fmt.Fprintln(os.Stderr, product.ID+"-update: 無法重新載入輸入法選單：", err)
+		}
+	}
 	saveInputSourceCheck(base, check)
 	outcome, steps := check.Outcome, check.Steps
 	if outcome == "ok" {
@@ -113,7 +136,7 @@ func checkInstalledInputSource(base string) {
 	if outcome == "failed" {
 		// 系統登出前不一定重讀輸入來源的設定（Apple DTS 775526）：交給登入後的補做，狀態摘要的 input_source_pending 也看得到。
 		if err := deferInputSource(tool, app, false); err != nil {
-			fmt.Fprintln(os.Stderr, "0c-update: 無法記下登入後補做輸入來源：", err)
+			fmt.Fprintln(os.Stderr, product.ID+"-update: 無法記下登入後補做輸入來源：", err)
 		}
 	}
 }

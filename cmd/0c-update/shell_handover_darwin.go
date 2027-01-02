@@ -18,9 +18,10 @@ import (
 	"github.com/0c-biggo/0c-ime/internal/autoupdate"
 	"github.com/0c-biggo/0c-ime/internal/product"
 	"github.com/0c-biggo/0c-ime/internal/settings"
+	"github.com/0c-biggo/0c-ime/internal/update"
 )
 
-// 輸入法程式的交接，說明見 shell_handover_mac.go。
+// 輸入法程式（0c.app）的交接，說明見 shell_handover_mac.go。
 //
 // 安裝或回復時若仍選著靈犀，與排程喚起（30 秒）及背景自動安裝一樣，只在使用者離開時
 // （macUserAway）交接，同樣要沒有組字、停手 2 秒（解鎖時輸入密碼的按鍵不算組字，但也不在那一刻收掉）。
@@ -55,6 +56,32 @@ func restartRetiredUI() {}
 // retireMacShells 請過期的輸入法程式在沒有組字、使用者停手之後結束；whenAway 時只在使用者離開時（背景交接）。
 // current 不為空時，全部結束後以不搶前景的方式啟動 current 所在的 App。回傳結束了幾個，以及到期時仍在執行的。
 func retireMacShells(current string, wait time.Duration, whenAway bool) (int, []uiProcess) {
+	return retireShells(current, wait, macShellQuiet, func() bool { return whenAway || deferSelectedShell(current, inspectInputSource) })
+}
+
+// replaceOldShell 在加入 0.9.8 沒有的輸入法之前，把更新前就在執行的輸入法程式換成新版，回報舊的是不是還在。那一版不認得
+// 新的種類，選了會打成倉頡。這時按的是設定視窗的按鈕，回到要打字的 App 就是焦點改變，會連上新版（#178），所以正選著
+// 靈犀字根也換，也不等滑鼠停下；有組字時仍然不換。
+func replaceOldShell() bool {
+	current := currentShellExe()
+	if current == "" || len(listMacShells(current)) == 0 {
+		return false
+	}
+	if macReloginRequired(basePath()) {
+		return true
+	}
+	idle := func() time.Duration {
+		if macComposing() {
+			return 0
+		}
+		return macQuiet
+	}
+	_, left := retireShells(current, uiExitWait, idle, func() bool { return false })
+	return len(left) > 0
+}
+
+// retireShells：idle 是使用者停手多久，onlyAway 回報是不是只能在使用者離開時交接。
+func retireShells(current string, wait time.Duration, idle func() time.Duration, onlyAway func() bool) (int, []uiProcess) {
 	pending := func() []uiProcess { return listMacShells(current) }
 	todo := pending()
 	if len(todo) == 0 {
@@ -77,12 +104,12 @@ func retireMacShells(current string, wait time.Duration, whenAway bool) (int, []
 			return retired, nil
 		}
 	}
-	whenAway = whenAway || deferSelectedShell(current, inspectInputSource)
+	whenAway := onlyAway()
 	if whenAway && !userAway() {
 		return retired, todo // 使用中：不交接，也不在這裡空等
 	}
 	c := macShellControl()
-	c.quiet = macQuiet
+	c.idle, c.quiet = idle, macQuiet
 	if whenAway {
 		c = awayOnly(c, userAway)
 	}
@@ -129,7 +156,7 @@ func macUserAway() bool {
 // openMacShell 以不搶前景的方式啟動新的輸入法程式（open -g）。系統本來也會在下一次需要時啟動它，
 // 先啟動可以讓焦點一改變就連上新版，不必等到按鍵（那個按鍵會以英文字母交給 App）。
 // 不加 -j（隱藏啟動）：隱藏啟動的 App 整個是隱藏狀態，候選窗排好版也不會上螢幕，空白鍵、↓ 叫不出選字窗（#194）。
-// 這個 App 是背景程式、啟動時沒有視窗，不隱藏也不會顯示任何東西。
+// 0c.app 是背景程式、啟動時沒有視窗，不隱藏也不會顯示任何東西。
 func openMacShell(app string) {
 	// 與 LSRegisterURL 一樣經過 LaunchServices，桌面有沒回答的系統詢問時可能一直等（#353）：加上時限。
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
@@ -137,13 +164,12 @@ func openMacShell(app string) {
 	cmd := exec.CommandContext(ctx, "/usr/bin/open", "-g", app)
 	cmd.WaitDelay = 2 * time.Second
 	if out, err := cmd.CombinedOutput(); err != nil {
-		fmt.Fprintf(os.Stderr, "0c-update: 無法啟動新的輸入法程式（%s）：%v\n", strings.TrimSpace(string(out)), err)
+		fmt.Fprintf(os.Stderr, product.ID+"-update: 無法啟動新的輸入法程式（%s）：%v\n", strings.TrimSpace(string(out)), err)
 	}
 }
 
 func darwinShellControl() uiControl {
 	return uiControl{
-		idle:   macShellQuiet,
 		close:  terminateShell,
 		exited: waitShellExit,
 		sleep:  time.Sleep,
@@ -157,7 +183,14 @@ func currentShellExe() string {
 	if err != nil || r == nil || !r.Active {
 		return ""
 	}
-	return filepath.Join(installedApp(), product.MacExecutable)
+	name := r.App
+	if name == "" {
+		name = update.LegacyMacApp // 0.1.0-dev.21 以前的收據
+	}
+	if name == "" {
+		return ""
+	}
+	return update.MacShell(filepath.Join(paths().InputMethods, name))
 }
 
 // macShellRoots 是這個帳號自己的安裝位置：Input Methods 與備份目錄（.12 的備份目錄是連結，連實際位置一起算）。
@@ -237,16 +270,26 @@ func psArgs(out string) map[string]string {
 	return m
 }
 
-// macShellQuiet：使用者多久沒有按鍵、移動滑鼠；引擎正在組字（或無法確認）時為 0。
+// macShellQuiet：使用者多久沒有按鍵、移動滑鼠；任何一個引擎正在組字（或無法確認）時為 0。
 // 組字狀態在引擎裡：輸入法程式畫的組字區與候選窗都來自引擎的快照。
 func macShellQuiet() time.Duration {
-	if _, err := macEngineIdle(dialEngine); err != nil {
+	if macComposing() {
 		return 0
 	}
 	if idle, ok := hidIdleTime(); ok {
 		return idle
 	}
 	return 0
+}
+
+// macComposing：任何一個引擎正在組字，或無法確認。測試替換用。
+var macComposing = func() bool {
+	for _, dial := range macEngineDialers() {
+		if _, err := macEngineIdle(dial); err != nil {
+			return true
+		}
+	}
+	return false
 }
 
 // terminateShell 送 SIGTERM。0.2.0 以前的 App 沒有處理，立即結束；之後的 App 等到沒有組字、停手才結束
@@ -308,19 +351,19 @@ func macReloginRequired(base string) bool {
 
 func settingsFile(base string) string { return settings.Path(filepath.Join(base, "user.json")) }
 
-// keepRightShift：沒有記下中英切換鍵時寫入「左右 Shift」（issue #65；名稱沿用上游 #167），回報是否寫入。
+// keepRightShift（#167）：升級的人保留右 Shift。只在設定檔沒有記下切換鍵時寫入，回報是否寫入。
 func keepRightShift(base string) bool {
 	wrote := false
 	err := autoupdate.WithLock(base, "settings-write.lock", func() error {
 		var err error
-		wrote, err = keepToggleKeyUnlessImported(base, settingsFile(base))
+		wrote, err = settings.KeepToggleKey(settingsFile(base), settings.ToggleRight)
 		return err
 	})
 	if err != nil {
-		fmt.Fprintln(os.Stderr, "0c-update: 無法保留右 Shift 切換中英：", err)
+		fmt.Fprintln(os.Stderr, product.ID+"-update: 無法保留右 Shift 切換中英：", err)
 	}
 	if wrote {
-		fmt.Println("中英切換鍵設為左右 Shift 單按（可在設定程式「中英切換」頁修改）。")
+		fmt.Println("保留原本的中英切換鍵：單按右 Shift（可在設定程式「中英切換」頁改成「不用 Shift」）。")
 	}
 	return wrote
 }

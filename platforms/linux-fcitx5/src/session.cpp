@@ -29,16 +29,18 @@ Session::Session(Client &client, Trace *trace, bool documentContextEnabled)
     traceID_ = ++next;
 }
 
-Snapshot Session::activate() {
+Snapshot Session::activate(bool selected) {
     traceEvent("activate");
+    kindFailed_ = false; // 每次切過來重新確認一次
     // 只用現有連線：焦點事件不為此啟動 0c-server（引擎不在時第一個按鍵照常連線，新 session 從開始時的模式起，
     // 核心也會跟上共用的模式）。目前是英文時照舊連線（以前就會為了回到注音而連線）。引擎因設定套用重啟過時連上新的引擎，
     // 重開的 session 帶新設定（鍵盤排列，#357）。
-    if (!(client_.refresh() && ensureOpen()) && (!english_ || !client_.connect() || !ensureOpen())) { return Snapshot{}; }
+    if (!(client_.refresh() && ensureOpen()) && ((!english_ && !selected) || !client_.connect() || !ensureOpen())) { return Snapshot{}; }
     if (serverInfo_.value("mode_memory", "") == "shared") { return handle({{"type", "mode"}, {"on", false}}); }
     // native：回到開始時的模式（start-mode，#160；舊引擎沒有回報時是注音）。
     const bool start = serverInfo_.value("start_mode", "") == "english";
-    if (english_ == start) { return Snapshot{}; }
+    // 使用者從其他輸入法選回來時，快取的注音和目標相同仍要確認，不能沿用前一次的暫時英文。
+    if (english_ == start && !(selected && !start && capsOffOnZhuyin())) { return Snapshot{}; }
     return handle({{"type", "mode"}, {"on", start}});
 }
 
@@ -120,10 +122,26 @@ int Snapshot::cursorByte() const {
 
 Session::~Session() {
     traceEvent("close");
+    closeSession();
+}
+
+void Session::closeSession() {
     if (id_ != 0 && gen_ == client_.generation()) {
         nlohmann::json reply;
         client_.call({{"op", "close"}, {"session", id_}}, reply);
     }
+    id_ = 0;
+}
+
+void Session::setKind(const std::string &kind) {
+    if (kind == kind_) { return; }
+    closeSession();
+    kind_ = kind;
+    kindFailed_ = composing_ = englishPending_ = toggled_ = english_ = digitPassed_ = false;
+    serverInfo_ = previous_ = nlohmann::json::object();
+    replayView_ = recovered_ = nullptr;
+    log_.clear();
+    cleared_.clear();
 }
 
 ShiftKeys ShiftKeys::from(const nlohmann::json &info) {
@@ -166,6 +184,18 @@ bool Session::styleShiftSpace() {
 bool Session::styleCapsLower() {
     if (client_.connected()) { client_.alive(); } // refresh a retired session before reading cached capabilities
     return client_.connect() && ensureOpen() && serverInfo_.value("input_style_caps_letter", "") == "lower";
+}
+
+bool Session::capsOffOnZhuyin() const {
+    auto value = serverInfo_.find("caps_lock_off_on_zhuyin");
+    return kind_.empty() && value != serverInfo_.end() && *value == "true";
+}
+
+bool Session::clearCapsAfterSwitch(const Snapshot &target, bool (*unlock)()) {
+    if (!target.ok || !target.handled || target.reconnected || !target.zhuyin || !capsOffOnZhuyin() || !unlock()) { return false; }
+    // toggle 只解除暫時英文，caps_lock 仍可能是開。只在 XKB 已確認關閉時同步。
+    if (target.capsLock) { capsLock(false); }
+    return true;
 }
 
 bool Session::capsLockEnglish(bool spawn) {
@@ -219,14 +249,26 @@ bool Session::ensureOpen() {
     if (id_ != 0 && gen_ == client_.generation()) {
         return true;
     }
-    nlohmann::json reply;
-    if (!client_.call({{"op", "open"}, {"version", 0}}, reply) || !reply.value("ok", false)) {
-        id_ = 0;
+    // 開不了的種類不必每個按鍵都問；引擎重啟（更新、換資料包）後連線換代，再問一次。
+    if (kindFailed_ && gen_ == client_.generation()) { return false; }
+    nlohmann::json open = {{"op", "open"}, {"version", 0}}, reply;
+    if (!kind_.empty()) { open["kind"] = kind_; }
+    id_ = 0;
+    kindFailed_ = false;
+    if (!client_.call(open, reply)) { return false; }
+    gen_ = client_.generation();
+    if (!reply.value("ok", false)) {
+        kindFailed_ = !kind_.empty();
         return false;
     }
     id_ = reply.value("session", uint64_t(0));
     serverInfo_ = reply.value("info", nlohmann::json::object());
-    gen_ = client_.generation();
+    // 舊引擎不認得 kind，會開成注音；不回報 input_kind 就不能用。
+    if (!kind_.empty() && serverInfo_.value("input_kind", "") != kind_) {
+        closeSession();
+        kindFailed_ = true;
+        return false;
+    }
 	// Native panels support vertical and horizontal hints, but not arbitrary grids.
 	// Preserve explicit horizontal styles; flatten other grids to a vertical list.
 	nlohmann::json display;
@@ -301,7 +343,9 @@ Snapshot Session::handle(const nlohmann::json &request) {
     }
     for (int attempt = 0; attempt < 3; attempt++) {
         // 先確認連線：若因此重新連線，代數改變，ensureOpen 會重開 session 並重播
+        if (kindFailed_) { client_.alive(); } // 引擎重啟過就換一代連線，讓 ensureOpen 重新確認
         if (!client_.connect() || !ensureOpen()) {
+            if (kindFailed_) { break; }
             continue;
         }
         if (!recovered_.is_null() && request.value("type", "") == "context") {
@@ -395,7 +439,10 @@ Snapshot Session::parse(const nlohmann::json &reply) {
     s.commit = j.value("commit", "");
     s.contextID = j.value("context_id", uint64_t(0));
     s.suggestion = j.value("suggestion", "");
-    s.english = j.value("mode", "") == "english";
+    s.suggestionRight = j.value("suggestion_key", "") == "Right";
+    const auto mode = j.value("mode", "");
+    s.english = mode == "english";
+    s.zhuyin = mode == "zhuyin";
     s.englishPending = j.value("english_pending", false);
     s.capsLock = j.value("caps_lock", false);
     s.outputSimplified = j.value("output_simplified", false);
@@ -414,6 +461,7 @@ Snapshot Session::parse(const nlohmann::json &reply) {
         s.page = c.value("page", 0);
         s.pages = c.value("pages", 0);
         s.highlight = c.value("highlight", 0);
+        s.preview = c.value("preview", false);
 		s.candidateTitle = c.value("title", "");
         for (const auto &it : c["items"]) {
             s.candidateKeys.push_back(candidateKey(it, s.candidates.size(), s.english));

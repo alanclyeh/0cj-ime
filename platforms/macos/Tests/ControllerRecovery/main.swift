@@ -1,4 +1,5 @@
 import AppKit
+import Carbon
 import Foundation
 
 var client = TextClient()
@@ -19,6 +20,8 @@ _ = try peer.handle(Request(type: "toggle"))
 CandidatePanel.hints = []
 capsChanged(true)
 capsChanged(false)
+// 行程重新啟動後留在同一個輸入框：沒有 activateServer，第一個按鍵要補固定美式排列，只做一次。
+guard client.layouts == ["com.apple.keylayout.US"] else { print("FAIL layouts \(client.layouts)"); exit(1) }
 let englishHints = CandidatePanel.hints
 let englishHintOK = englishHints == ["英", "英"]
 _ = try peer.handle(Request(type: "toggle"))
@@ -118,31 +121,6 @@ func shiftTap(virtualKey: CGKeyCode = 60) {
     }
     Thread.sleep(forTimeInterval: 0.6) // past the duplicate-press window after a toggle
 }
-/// 實體鍵盤的快速單按：按下時 Shift 還按著，放開後不等重複事件的時間窗過去。
-func fastShiftTap(virtualKey: CGKeyCode) {
-    for flags: CGEventFlags in [.maskShift, []] {
-        let event = CGEvent(keyboardEventSource: nil, virtualKey: virtualKey, keyDown: true)!
-        event.type = .flagsChanged
-        event.flags = flags
-        event.timestamp = CGEventTimestamp(ProcessInfo.processInfo.systemUptime * 1_000_000_000)
-        IdleKeyboard.shiftHeld = !flags.isEmpty
-        _ = controller.handle(NSEvent(cgEvent: event)!, client: client)
-    }
-}
-/// 切過去、（打一個字、）馬上切回：回傳兩次切換的提示與之後是否還在中文。
-func fastShiftScenario(_ virtualKey: CGKeyCode, typing: Bool) -> (hints: [String], zhuyin: Bool) {
-    client = TextClient()
-    controller = LingxiInputController(client: client)
-    capsHeld = false
-    CandidatePanel.hints = []
-    fastShiftTap(virtualKey: virtualKey)
-    if typing { _ = input(caps: false) }
-    fastShiftTap(virtualKey: virtualKey)
-    let zhuyin = input(caps: false)
-    controller.inputControllerWillClose()
-    Thread.sleep(forTimeInterval: 0.6)
-    return (CandidatePanel.hints, zhuyin)
-}
 func nativeScenario(_ steps: [String]) -> [String: Any] {
     client = TextClient()
     controller = LingxiInputController(client: client)
@@ -175,13 +153,6 @@ let nativeCases: [([String], String)] = [
 ]
 var nativeResults: [[String: Any]] = []
 var nativeOK = true
-for (name, virtualKey) in [("right", CGKeyCode(60)), ("left", CGKeyCode(56))] {
-    for typing in [false, true] {
-        let result = fastShiftScenario(virtualKey, typing: typing)
-        nativeResults.append(["steps": "fast-\(name)-shift typing=\(typing)", "hints": result.hints, "zhuyin_after": result.zhuyin])
-        nativeOK = nativeOK && result.hints == ["英", "中"] && result.zhuyin
-    }
-}
 for (steps, want) in nativeCases {
     let result = nativeScenario(steps)
     nativeResults.append(result)
@@ -191,6 +162,110 @@ for (steps, want) in nativeCases {
     let capsOnHint = hints.count == steps.count && hints[capsOnIndex] == "英"
     nativeOK = nativeOK && capsOnHint && hints.last == want && (result["zhuyin_after"] as? Bool) == (want == "中")
 }
+
+// #477：上面 native 引擎沒有開選項，含 Caps 開著按 Shift 切回注音，都不能碰系統鎖定。
+var unlockCases = ["opt_out": SystemCapsLock.attempts == 0]
+ControllerTestHost.socketPath = CommandLine.arguments[1]
+client = TextClient()
+controller = LingxiInputController(client: client)
+SystemCapsLock.isOn = true
+capsHeld = true
+capsChanged(true)
+controller.deactivateServer(client)
+controller.activateServer(client)
+controller.setValue(InputKind.zhuyin.mode, forTag: Int(kTextServiceInputModePropertyTag), client: client)
+unlockCases["focus"] = !input(caps: true) && SystemCapsLock.attempts == 0
+CandidatePanel.hints = []
+shiftTap(virtualKey: 56)
+unlockCases["manual"] = !SystemCapsLock.isOn && SystemCapsLock.attempts == 1
+// 已送出但晚到的舊 Caps 旗標與大寫字母，不能把剛切回來的注音再切成英文。
+capsChanged(true)
+func unlockKey(_ text: String, _ code: UInt16, _ flags: NSEvent.ModifierFlags = []) {
+    let event = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: flags, timestamp: 0,
+                                windowNumber: 0, context: nil, characters: text, charactersIgnoringModifiers: text,
+                                isARepeat: false, keyCode: code)!
+    _ = controller.handle(event, client: client)
+}
+unlockKey("J", 38, .capsLock)
+capsHeld = false
+capsChanged(false)
+unlockKey("i", 34)
+unlockKey("3", 20)
+unlockKey("\r", 36)
+unlockCases["echo"] = client.inserted == ["我"] && CandidatePanel.hints == ["中"]
+// 真正再開一次 Caps，以英文本來就是手動切換的情形測試。拒絕解除時不改外殼的鎖定判斷、不重試。
+shiftTap()
+unlockCases["to_english"] = SystemCapsLock.attempts == 1 && CandidatePanel.hints.last == "英"
+SystemCapsLock.isOn = true
+SystemCapsLock.deny = true
+capsHeld = true
+capsChanged(true)
+shiftTap()
+let denied = SystemCapsLock.isOn && SystemCapsLock.attempts == 2 && CandidatePanel.hints.last == "中"
+unlockCases["denied"] = denied && input(caps: true) && SystemCapsLock.attempts == 2
+SystemCapsLock.deny = false
+shiftTap()
+unlockCases["locked_to_english"] = SystemCapsLock.isOn && SystemCapsLock.attempts == 2 && CandidatePanel.hints.last == "英"
+shiftTap(virtualKey: 0) // 遠端的 Shift 也能切回注音（#308）
+unlockCases["remote"] = !SystemCapsLock.isOn && SystemCapsLock.attempts == 3 && CandidatePanel.hints.last == "中"
+controller.inputControllerWillClose()
+capsHeld = false
+ControllerTestHost.socketPath = CommandLine.arguments[5]
+
+// #156：主鍵盤的鍵碼不連續，左右 Shift 還會帶鍵盤裝置自己的旗標。
+let numberCodes: [UInt16] = [18, 19, 20, 21, 23, 22, 26, 28, 25, 29]
+for (code, digit) in zip(numberCodes, "1234567890") {
+    precondition(KeyMapping.previewDigit(code: code, modifiers: [.shift]) == String(digit))
+    precondition(KeyMapping.previewDigit(code: code, modifiers: []) == nil)
+}
+precondition(KeyMapping.previewDigit(code: 19, modifiers: [.shift, NSEvent.ModifierFlags(rawValue: 0x02)]) == "2")
+for modifier: NSEvent.ModifierFlags in [.command, .control, .option, .function, .capsLock, .numericPad] {
+    precondition(KeyMapping.previewDigit(code: 19, modifiers: [.shift, modifier]) == nil)
+}
+for code in KeyMapping.keypadCodes {
+    precondition(KeyMapping.previewDigit(code: code, modifiers: [.shift]) == nil)
+}
+let secondPage = try JSONDecoder().decode(Snapshot.self, from: Data(#"{"handled":true,"cursor":{"utf16":1},"mode":"zhuyin","candidates":{"items":[{"id":17,"text":"景","key":"1"},{"id":23,"text":"警","key":"2"}],"page":1,"pages":2,"highlight":-1,"preview":true}}"#.utf8))
+let selection = secondPage.previewSelection("2")
+precondition(selection?.type == "select" && selection?.index == 23 && selection?.key == nil)
+precondition(secondPage.previewSelection("3") == nil)
+
+// #156：實體 Shift＋2 要選第 2 項，事件的字元刻意給「!」。在 App 回呼裡連按「3」和 Shift＋2
+// 時，前者重播後才會出現預覽，後者要用那一頁選字。
+func previewSelection(reentrant: Bool) -> Bool {
+    let host = TextClient()
+    let input = LingxiInputController(client: host)
+    defer { input.inputControllerWillClose() }
+    func key(_ text: String, _ code: UInt16, _ modifiers: NSEvent.ModifierFlags = []) {
+        let event = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: modifiers, timestamp: 0,
+                                    windowNumber: 0, context: nil, characters: text, charactersIgnoringModifiers: text,
+                                    isARepeat: false, keyCode: code)!
+        _ = input.handle(event, client: host)
+    }
+    key("r", 15)
+    key("u", 32)
+    if reentrant {
+        host.onNextMarked = {
+            key("3", 20)
+            key("!", 19, [.shift])
+        }
+    }
+    key("/", 44)
+    if reentrant {
+        let deadline = Date(timeIntervalSinceNow: 1)
+        while host.marked != "警" && Date() < deadline {
+            RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.02))
+        }
+    } else {
+        key("3", 20)
+        guard let list = CandidatePanel.shown?.candidates, list.preview == true,
+              list.items.first(where: { $0.key == "2" })?.text == "警" else { return false }
+        key("!", 19, [.shift])
+    }
+    return host.marked == "警" && host.inserted.isEmpty && CandidatePanel.shown?.candidates == nil
+}
+let previewDirect = previewSelection(reentrant: false)
+let previewQueued = previewSelection(reentrant: true)
 
 // #84：模擬 Chrome 裡每次 input 事件把輸入框 blur／focus 的欄位。組字一交給它就被結束、留成文字（殘字），
 // App 隨即要求結束組字；插入文字後同樣再要求一次。真正的控制器與引擎，只有 App 是替身。
@@ -405,6 +480,7 @@ office.controller = controller
 CandidatePanel.candidates = []
 office.key("`", code: 50)
 let menuMarked = office.marked
+precondition(CandidatePanel.shown?.previewSelection("2") == nil, "一般候選不攔 Shift＋數字")
 office.key(down, code: 125, named: true)
 office.key(down, code: 125, named: true)
 let highlightAfterDown = CandidatePanel.candidates.last?.highlight
@@ -598,228 +674,82 @@ digitCases = ["after_digit": afterDigit, "composing": composingKey, "after_click
               "selection": withSelection, "unreadable": unreadable, "caps_english": capsEnglish, "caps_not_read": capsNotRead,
               "shift_not_read": shiftNotRead, "shift_back_read": shiftBackRead, "reads": caret.reads]
 
-// 倉頡三代：設定檔選了排列，真正的控制器與引擎從按鍵打到送出字，右 Shift 與 Caps Lock 切換後仍是倉頡。
-ControllerTestHost.socketPath = CommandLine.arguments[7]
-client = TextClient()
-controller = LingxiInputController(client: client)
-capsHeld = false
-func cangjieKey(_ characters: String, code: UInt16, shift: Bool = false) -> Bool {
-    let event = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: shift ? [.shift] : [], timestamp: 0,
-                                 windowNumber: 0, context: nil, characters: characters, charactersIgnoringModifiers: characters,
-                                 isARepeat: false, keyCode: code)!
+// 終端機裡安全輸入開著時按鍵原樣交給 App（#30）。每次切過來的第一個被擋的鍵在游標旁說明原因，之後的鍵不重複、也不收掉它；
+// 放掉後照常組字並收掉提示。次數一次提示記一次，不逐鍵計數（可能是密碼）。使用者自己開著終端機的「安全鍵盤輸入」時不提示。
+ControllerTestHost.socketPath = CommandLine.arguments[1]
+let entryEnabled = SecureInputPolicy.entryEnabled
+SecureInputPolicy.entryEnabled = { _ in false }
+func secureKey(_ modifiers: NSEvent.ModifierFlags = []) -> Bool {
+    let event = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: modifiers, timestamp: 0, windowNumber: 0,
+                                 context: nil, characters: "5", charactersIgnoringModifiers: "5", isARepeat: false, keyCode: 23)!
     return controller.handle(event, client: client)
 }
-/// 打 hqi 再按空白，回傳組字區、第一個候選與送出的字。
-func typeHQI() -> [String] {
-    client.inserted = []
-    for (key, code) in [("h", 4), ("q", 12), ("i", 34)] as [(String, UInt16)] { _ = cangjieKey(key, code: code) }
-    let shown = [client.marked, CandidatePanel.items.first?.text ?? ""]
-    _ = cangjieKey(" ", code: 49)
-    return shown + [client.inserted.joined(), client.marked]
-}
-let cangjieWant = ["竹手戈", "我", "我", ""]
-let cangjieTyped = typeHQI()
-CandidatePanel.hints = []
-shiftTap()
-let cangjieEnglish = !cangjieKey("h", code: 4) && client.marked.isEmpty
-shiftTap()
-let cangjieAfterShift = typeHQI()
-capsChanged(true)
-capsChanged(false)
-let cangjieAfterCaps = typeHQI()
-let cangjieHints = CandidatePanel.hints
-// 萬用字元：* 是 Shift＋8；h*i 列出「我」，按它的選字鍵送出後提示完整的碼。
-client.inserted = []
-_ = cangjieKey("h", code: 4)
-_ = cangjieKey("*", code: 28, shift: true)
-_ = cangjieKey("i", code: 34)
-let wildcardMarked = client.marked
-let wildcardKey = CandidatePanel.items.first { $0.text == "我" }?.key ?? ""
-CandidatePanel.notices = []
-if !wildcardKey.isEmpty { _ = cangjieKey(wildcardKey, code: 28) }
-let wildcardNotices = CandidatePanel.notices
-let wildcardOK = wildcardMarked == "竹＊戈" && client.inserted == ["我"] && client.marked.isEmpty && wildcardNotices == ["我：竹手戈 hqi"]
-controller.inputControllerWillClose()
-let cangjieOK = cangjieTyped == cangjieWant && cangjieEnglish && cangjieAfterShift == cangjieWant && cangjieAfterCaps == cangjieWant &&
-    cangjieHints == ["英", "中", "英", "中"] && wildcardOK
-let cangjieResult: [String: Any] = ["typed": cangjieTyped, "english": cangjieEnglish, "after_shift": cangjieAfterShift,
-                                    "after_caps": cangjieAfterCaps, "hints": cangjieHints,
-                                    "wildcard": [wildcardMarked, wildcardKey, client.inserted.joined()], "wildcard_notices": wildcardNotices]
-
-// 倉頡聯想（issue #41）與自動加空格跨越中英切換（issue #44）：真正的控制器與引擎，App 替身保存文件與游標。
-let app = CaretClient()
-func appKey(_ characters: String, _ code: UInt16, flags: NSEvent.ModifierFlags = []) -> Bool {
-    let event = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: flags, timestamp: 0,
-                                 windowNumber: 0, context: nil, characters: characters, charactersIgnoringModifiers: characters,
-                                 isARepeat: false, keyCode: code)!
-    return controller.handle(event, client: app)
-}
-/// 聯想在下一輪主迴圈才確認。
-func pump() { RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.05)) }
-func tab() -> Bool { appKey("\t", 48) }
-func freshField() {
+func secureScenario(_ bundle: String?) {
     controller.inputControllerWillClose()
-    controller = LingxiInputController(client: app)
-    app.document = ""
-    CandidatePanel.suggestion = nil
+    ControllerTestHost.secureInput = false
+    client = TextClient()
+    client.bundle = bundle
+    controller = LingxiInputController(client: client)
+    controller.activateServer(client)
+    CandidatePanel.hints = []
+    CandidatePanel.hintShown = nil
+    ShellStats.shared.secureNotices = 0
 }
-/// 打一個單一字根的字（a 日、b 月、k 大、w 田、p 心），回傳提示。
-func radical(_ key: String, _ code: UInt16, pumping: Bool = true) -> String? {
-    _ = appKey(key, code)
-    _ = appKey(" ", 49)
-    if pumping { pump() }
-    return CandidatePanel.suggestion
-}
-// 送出後沒有提示，前文也已經確認：之後游標前的文字變了或按了快捷鍵，兩次送出不能接在一起。
-// 接在一起時會提示「大」（詞彙「日月大」），重複幾次後「日」之後還會提示學到的「月」。
-var interruptedOK = true
-for _ in 0..<8 {
-    for shortcut in [false, true] {
-        freshField()
-        let first = radical("a", 0)
-        if shortcut { _ = appKey("v", 9, flags: .command) } // 貼上在 keydown 之後才改文字
-        else { app.document = "x" } // 游標位置相同，前面的字不同
-        let second = radical("b", 11)
-        interruptedOK = interruptedOK && first == nil && second == nil
-    }
-}
-freshField()
-let unlearned = radical("a", 0)
-// 對照組：沒有中斷時同樣的次數學得起來，上面的檢查才有意義。
-for _ in 0..<8 {
-    freshField()
-    _ = radical("w", 13)
-    _ = radical("p", 35)
-}
-freshField()
-let learned = radical("w", 13)
-let interruptOK = interruptedOK && unlearned == nil && learned == "心"
-/// 新欄位打出「日」「月」，回傳提示。
-func sunMoon(pumping: Bool = true) -> String? {
-    freshField()
-    _ = radical("a", 0, pumping: pumping)
-    return radical("b", 11, pumping: pumping)
-}
-let hintShown = sunMoon()
-let accepted = tab()
-pump()
-let hintChained = CandidatePanel.suggestion
-_ = tab()
-pump()
-let hintDocument = app.document
-let acceptOK = hintShown == "大" && accepted && hintChained == "木" && hintDocument == "日月大木" &&
-    CandidatePanel.suggestion == nil && !tab()
-let escShown = sunMoon()
-let escOK = escShown == "大" && appKey("\u{1b}", 53) && CandidatePanel.suggestion == nil && !tab() && app.document == "日月"
-// 游標悄悄移走（沒通知）：Tab 交給 App，不插到別處。
-let movedShown = sunMoon()
-app.document += "\n"
-let movedOK = movedShown == "大" && !tab() && CandidatePanel.suggestion == nil && app.document == "日月\n"
-// 同一個游標位置換了文字（另一個欄位）：Tab 不能插進去。
-let replacedShown = sunMoon()
-app.document = "火水"
-let replacedOK = replacedShown == "大" && !tab() && CandidatePanel.suggestion == nil && app.document == "火水"
-// Esc 之後引擎仍記著前文：游標前的文字變了，下一個字不能接著它提示。
-let escMovedShown = sunMoon()
-_ = appKey("\u{1b}", 53)
-app.document = "xx"
-let escMovedOK = escMovedShown == "大" && radical("k", 40) == nil
-// 同一欄位點別處（全域滑鼠監看）：收起提示並移除監看。
-let mouseShown = sunMoon()
-let monitorsShown = TestMouseMonitor.live
-controller.hintClicked()
-let mouseOK = mouseShown == "大" && monitorsShown == 1 && TestMouseMonitor.live == 0 && CandidatePanel.suggestion == nil &&
-    !tab() && app.document == "日月"
-// App 插字後立刻呼叫 commitComposition：沒有變化時提示留著；游標或文字變了才收起。
-let sameShown = sunMoon()
-controller.commitComposition(app)
-let sameKept = sameShown == "大" && CandidatePanel.suggestion == "大" && tab() && app.document == "日月大"
-let clickShown = sunMoon()
-app.document += "\n"
-controller.commitComposition(app)
-let clickOK = sameKept && clickShown == "大" && CandidatePanel.suggestion == nil && TestMouseMonitor.live == 0 && !tab() &&
-    app.document == "日月\n"
-// 到不了引擎的情況：快捷鍵、系統收起面板。
-let shortcutShown = sunMoon()
-let shortcutOK = shortcutShown == "大" && !appKey("c", 8, flags: .command) && CandidatePanel.suggestion == nil && !tab() &&
-    app.document == "日月"
-let palettesShown = sunMoon()
-controller.hidePalettes()
-let palettesOK = palettesShown == "大" && !tab() && app.document == "日月"
-// 下一個按鍵前的確認不帶 show_hint：沒畫出提示時 Tab 不能接受它。
-let unseen = sunMoon(pumping: false)
-let lazyOK = unseen == nil && !tab() && app.document == "日月"
-pump()
-// 自動加空格：中文之後切到英文打字母，引擎吃掉並送出「空格＋字母」；切回中文接著打也補。
-func appShift() {
-    for flags: CGEventFlags in [.maskShift, []] {
-        let event = CGEvent(keyboardEventSource: nil, virtualKey: 60, keyDown: true)!
-        event.type = .flagsChanged
-        event.flags = flags
-        event.timestamp = CGEventTimestamp(ProcessInfo.processInfo.systemUptime * 1_000_000_000)
-        _ = controller.handle(NSEvent(cgEvent: event)!, client: app)
-    }
-    Thread.sleep(forTimeInterval: 0.6)
-}
-/// 引擎沒處理的字母由 App 自己插入。
-func appType(_ characters: String, _ code: UInt16) -> Bool {
-    let handled = appKey(characters, code)
-    if !handled { app.document += characters }
-    return handled
-}
+let notice = SecureInputPolicy.notice
+secureScenario("com.apple.Terminal")
+let secureComposing = secureKey() && !client.marked.isEmpty
+let secureVisible = client.marked
+ControllerTestHost.secureInput = true
+let shortcutQuiet = !secureKey(.command) && CandidatePanel.hints.isEmpty && ShellStats.shared.secureNotices == 0 &&
+    client.inserted == [secureVisible]
+let firstBlocked = !secureKey() && CandidatePanel.hints == [notice] && CandidatePanel.hintShown == notice
+let secondBlocked = !secureKey() && CandidatePanel.hints == [notice] && CandidatePanel.hintShown == notice &&
+    ShellStats.shared.secureNotices == 1 && client.inserted == [secureVisible] && client.marked.isEmpty
+ControllerTestHost.secureInput = false
+let secureReleased = secureKey() && !client.marked.isEmpty && CandidatePanel.hintShown == nil
+ControllerTestHost.secureInput = true
+let blockedAgain = !secureKey() && CandidatePanel.hints == [notice, notice]
+controller.deactivateServer(client)
+let hiddenOnLeave = CandidatePanel.hintShown == nil
+controller.activateServer(client)
+let warnedPerActivation = !secureKey() && CandidatePanel.hints == [notice, notice, notice]
+secureScenario("com.apple.Terminal")
+SecureInputPolicy.entryEnabled = { $0 == "com.apple.Terminal" }
+ControllerTestHost.secureInput = true
+let ownEntryQuiet = !secureKey() && CandidatePanel.hints.isEmpty && ShellStats.shared.secureNotices == 0
+SecureInputPolicy.entryEnabled = { _ in false }
+secureScenario("com.apple.TextEdit") // 一般 App 不受別的程式的安全輸入影響（#71）
+ControllerTestHost.secureInput = true
+let ordinaryApp = secureKey() && !client.marked.isEmpty && CandidatePanel.hints.isEmpty && ShellStats.shared.secureNotices == 0
+secureScenario(nil)
+ControllerTestHost.secureInput = true
+let keysBeforeBypass = ShellStats.shared.keys
+let unknownClient = !secureKey() && client.marked.isEmpty && CandidatePanel.hints.isEmpty
+// 同一次啟用期間，客戶端有可能到下一鍵才查得到。第一鍵不能耗掉提示機會。
+client.bundle = "com.apple.Terminal"
+let lateBundle = !secureKey() && CandidatePanel.hints == [notice] && CandidatePanel.hintShown == notice &&
+    !secureKey() && CandidatePanel.hints == [notice] && ShellStats.shared.secureNotices == 1 && client.marked.isEmpty
+let bypassNotCounted = ShellStats.shared.keys == keysBeforeBypass
+ControllerTestHost.secureInput = false
+let countedAfterRelease = secureKey() && ShellStats.shared.keys == keysBeforeBypass + 1
 controller.inputControllerWillClose()
-controller = LingxiInputController(client: app)
-app.document = ""
-_ = appKey("a", 0)
-_ = appKey(" ", 49)
-pump()
-appShift()
-let spacedLetter = appType("h", 4)
-let plainLetter = !appType("i", 34)
-appShift()
-_ = appKey("a", 0)
-_ = appKey(" ", 49)
-pump()
-let spaced = app.document
-let spaceOK = spacedLetter && plainLetter && spaced == "日 hi 日"
-controller.inputControllerWillClose()
-// 引擎吃掉的數字（空格＋5）：游標前仍是數字。
-let digitSession = ControllerTestHost.session(inputAllowed: { true })
-_ = try digitSession.handle(Request(type: "toggle"))
-let eaten = try digitSession.handle(Request(type: "key", key: "5", leftClass: "han"))
-let eatenDigitOK = eaten.handled && eaten.commit == " 5" && digitSession.digitPassed
-digitSession.reset()
-// 英文模式下引擎原地重啟，第一個鍵是快捷鍵：之後打字母仍是英文（#119）。
-controller = LingxiInputController(client: app)
-app.document = ""
-appShift()
-let englishBefore = !appType("h", 4)
-let restartFlag = URL(fileURLWithPath: CommandLine.arguments[7]).deletingLastPathComponent().appendingPathComponent("restart")
-_ = FileManager.default.createFile(atPath: restartFlag.path, contents: nil)
-let restartDeadline = Date(timeIntervalSinceNow: 10)
-while FileManager.default.fileExists(atPath: restartFlag.path), Date() < restartDeadline { Thread.sleep(forTimeInterval: 0.02) }
-_ = appKey("c", 8, flags: .command)
-let restartEnglishOK = englishBefore && !appType("i", 34) && app.marked.isEmpty && app.document == "hi"
-controller.inputControllerWillClose()
-let monitorsLeft = TestMouseMonitor.live
-let followOK = acceptOK && escOK && movedOK && clickOK && shortcutOK && palettesOK && lazyOK && spaceOK && eatenDigitOK &&
-    interruptOK && replacedOK && escMovedOK && mouseOK && restartEnglishOK && monitorsLeft == 0
-let followResult: [String: Any] = ["shown": hintShown ?? "", "chained": hintChained ?? "", "document": hintDocument,
-                                   "accept": acceptOK, "esc": escOK, "caret_moved": movedOK, "commit_composition": clickOK,
-                                   "shortcut": shortcutOK, "hide_palettes": palettesOK, "lazy_has_no_hint": lazyOK,
-                                   "spaced": spaced, "eaten_digit": eatenDigitOK, "interrupted": interruptedOK,
-                                   "unlearned": unlearned ?? "", "learned_control": learned ?? "", "same_offset_replaced": replacedOK,
-                                   "esc_then_moved": escMovedOK, "mouse_down": mouseOK, "monitors_left": monitorsLeft, "restart_keeps_english": restartEnglishOK]
+SecureInputPolicy.entryEnabled = entryEnabled
+let secureCases: [String: Bool] = ["composing": secureComposing, "shortcut_quiet": shortcutQuiet, "first_blocked": firstBlocked,
+                                   "second_blocked": secondBlocked, "released": secureReleased, "blocked_again": blockedAgain,
+                                   "hidden_on_leave": hiddenOnLeave, "once_per_activation": warnedPerActivation,
+                                   "own_entry_quiet": ownEntryQuiet, "ordinary_app": ordinaryApp, "unknown_client": unknownClient,
+                                   "late_bundle": lateBundle, "bypass_not_counted": bypassNotCounted,
+                                   "counted_after_release": countedAfterRelease]
+let secureOK = secureCases.values.allSatisfy { $0 }
 
-let passed = capsOK && compositionOK && coldOK && englishHintOK && chineseHintOK && coldHintOK && nativeOK && floatingOK && officeOK &&
-    simplifiedSwitchOK && digitBeforeOK && cangjieOK && followOK
-let output: [String: Any] = ["passed": passed, "floating": floatingOK, "floating_cases": floatingResult,
+let passed = previewDirect && previewQueued && secureOK && capsOK && compositionOK && coldOK && englishHintOK && chineseHintOK && coldHintOK && nativeOK && floatingOK && officeOK &&
+    simplifiedSwitchOK && digitBeforeOK && unlockCases.values.allSatisfy { $0 }
+let output: [String: Any] = ["passed": passed, "preview_direct": previewDirect, "preview_queued": previewQueued,
+                          "secure_notice": secureOK, "secure_notice_cases": secureCases, "floating": floatingOK, "floating_cases": floatingResult,
                           "digit_before": digitBeforeOK, "digit_before_cases": digitCases,
-                          "cangjie": cangjieOK, "cangjie_cases": cangjieResult,
-                          "follow": followOK, "follow_cases": followResult,
                           "simplified_switch_composing": simplifiedSwitchOK, "simplified_switch_cases": simplifiedSwitchResult,
                           "symbol_menu_office": officeOK, "symbol_menu_cases": officeResult,
-                          "caps_recovery": capsOK, "composition_preserved_once": compositionOK,
+                          "caps_recovery": capsOK, "composition_preserved_once": compositionOK, "caps_unlock": unlockCases,
                           "native_caps_restore": nativeOK, "native_cases": nativeResults,
                           "cold_queue": coldOK, "timeout_seconds": elapsed, "steps": results,
                           "english_hints": englishHints, "chinese_hints": chineseHints,

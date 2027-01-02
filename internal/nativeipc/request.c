@@ -61,19 +61,16 @@ bool zc_ipc_request(field *obj, zc_request *out, bool *simplified) {
     const char *word=zc_ipc_string(obj,"word"), *symbol=zc_ipc_string(obj,"symbol");
     field *context=get(obj,"context_id"), *nearby=get(obj,"near");
     int64_t index,to,length,columns;
-    const char *left=zc_ipc_string(obj,"left_class");
     zc_request r={.group=zc_ipc_string(obj,"group")};
-    if (!type || !key || !word || !symbol || !r.group || !left ||
+    if (!type || !key || !word || !symbol || !r.group ||
         !boolean(obj,"on",&r.on) || !boolean(obj,"private",&r.private_input) ||
         !boolean(obj,"digit_before",&r.digit_before) || !boolean(obj,"restore",&r.restore) ||
-        !boolean(obj,"context_enabled",&r.context_enabled) || !boolean(obj,"show_hint",&r.show_hint) || (context && !yyjson_is_uint(context)) ||
+        !boolean(obj,"context_enabled",&r.context_enabled) || (context && !yyjson_is_uint(context)) ||
         !zc_ipc_number(obj,"index",&index) || !zc_ipc_number(obj,"to",&to) || !zc_ipc_number(obj,"length",&length) ||
         !zc_ipc_number(obj,"columns",&columns) || (nearby && !yyjson_is_arr(nearby)) ||
         !fits_size(index) || !fits_size(to) || !fits_size(length) || !fits_size(columns)) return false;
     r.digit_known=get(obj,"digit_before")!=NULL;
     r.context_id=yyjson_get_uint(context);
-    r.left=!strcmp(left,"han") ? ZC_LEFT_HAN : !strcmp(left,"latin") ? ZC_LEFT_LATIN :
-        !strcmp(left,"digit") ? ZC_LEFT_DIGIT : !strcmp(left,"other") ? ZC_LEFT_OTHER : ZC_LEFT_UNKNOWN;
     *simplified=!strcmp(type,"output_simplified");
     r.action=action(type);
     r.key=key;

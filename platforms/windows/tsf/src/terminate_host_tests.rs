@@ -103,6 +103,23 @@ fn host_ending_the_composition_keeps_only_the_composed_text() {
 }
 
 #[test]
+fn rewriting_keeps_the_caret_after_the_committed_text() {
+    // WPF：打到一半按 Win＋Space 換輸入法，接著打的字要在送出的字後面。使用者點到別處時插入點不動。
+    for clicked in [None, Some(0), Some(1)] {
+        let Some(h) = open(0) else { return };
+        h.doc.wpf_caret.set(true);
+        h.keys("su3cl3g");
+        let composed = composed_before_pending(&h);
+        if let Some(at) = clicked {
+            h.doc.move_caret(at);
+        }
+        h.host_terminates();
+        assert_eq!(h.doc.committed(), format!("前{composed}"));
+        assert_eq!(h.doc.caret(), clicked.unwrap_or(1 + composed.encode_utf16().count()));
+    }
+}
+
+#[test]
 fn host_ending_a_lone_unfinished_syllable_leaves_nothing() {
     // #322：只打了 ㄕ 就按 Win＋Space 換輸入法（系統先終止組字才 Deactivate）：文件不留 ㄕ。
     let Some(h) = open(0) else { return };
@@ -356,4 +373,76 @@ fn click_outside_chromium_windows_or_mid_apply_is_left_alone() {
     h.host_terminates();
     destroy(chrome);
     destroy(other);
+}
+
+// #401：Chromium 的程式組字中，按鍵完全沒有經過輸入法（TSF 沒有呼叫我們的 key sink）就交給程式。Chromium 組字中照樣刪字，
+// 而且不把這段變化告訴 TSF（tsf_text_store.cc 組字中不更新文件緩衝），所以引擎留著的組字會在下一鍵整段寫回去。
+// 外殼在程式處理這一鍵之前（WH_GETMESSAGE 取出還是原本鍵碼的 WM_KEYDOWN）照畫面結束組字。
+
+#[test]
+fn keys_that_never_reached_the_input_method_do_not_bring_deleted_text_back() {
+    use windows::Win32::UI::WindowsAndMessaging::WM_KEYDOWN;
+    let Some(h) = open(0) else { return };
+    let chrome = window_of_class(windows_core::w!("Chrome_WidgetWin_1"));
+    h.doc.view.set(Some(chrome));
+    h.keys("su3cl3");
+    let shown = h.doc.composing_text();
+    assert!(!shown.is_empty() && h.composing());
+    // 退格沒有經過輸入法：程式自己一個一個刪光。
+    for _ in 0..shown.encode_utf16().count() {
+        crate::click::deliver_key(WM_KEYDOWN, 0x08, true, chrome);
+        h.doc.host_backspace();
+    }
+    assert_eq!(h.doc.all_text(), "前", "程式刪掉了畫面上的組字");
+    assert!(!h.composing() && !h.doc.composing(), "程式處理退格之前就照畫面結束組字");
+    assert!(!crate::click::watching(), "組字結束就拿掉 hook");
+    // 下一個字從頭開始，刪掉的字不回來。
+    h.keys("g");
+    assert_eq!(h.doc.all_text(), "前ㄕ");
+    h.host_terminates();
+    destroy(chrome);
+}
+
+#[test]
+fn keys_the_input_method_handled_and_peeked_messages_leave_the_composition_alone() {
+    use windows::Win32::UI::WindowsAndMessaging::{WM_KEYDOWN, WM_KEYUP};
+    let Some(h) = open(0) else { return };
+    let chrome = window_of_class(windows_core::w!("Chrome_WidgetWin_1"));
+    h.doc.view.set(Some(chrome));
+    h.keys("su3cl3");
+    let (shown, writes) = (h.doc.composing_text(), h.doc.text_writes());
+    crate::click::deliver_key(WM_KEYDOWN, 0xE5, true, chrome); // VK_PROCESSKEY：輸入法已經處理
+    crate::click::deliver_key(WM_KEYDOWN, 0x08, false, chrome); // 只看、還沒取出
+    crate::click::deliver_key(WM_KEYUP, 0x08, true, chrome);
+    for vk in [0x10, 0x11, 0x12, 0x14, 0x5B, 0x90, 0xAF, 0xFF] {
+        crate::click::deliver_key(WM_KEYDOWN, vk, true, chrome); // 修飾鍵、鎖定鍵、音量鍵、沒有定義的鍵不改文字
+    }
+    {
+        let _applying = Applying::enter(&h.service.applying, &h.service.layout_missed);
+        crate::click::deliver_key(WM_KEYDOWN, 0x08, true, chrome);
+    }
+    assert_eq!((h.doc.composing_text(), h.doc.text_writes()), (shown, writes));
+    assert!(h.composing() && crate::click::watching());
+    h.host_terminates();
+    destroy(chrome);
+}
+
+#[test]
+fn raw_keys_seen_before_the_input_method_turn_the_check_off() {
+    use windows::Win32::UI::WindowsAndMessaging::WM_KEYDOWN;
+    // 萬一哪個 Windows 版本先讓 hook 看到原本的鍵碼、才交給輸入法：每一鍵都不能把組字結束掉。
+    let Some(h) = open(0) else { return };
+    let chrome = window_of_class(windows_core::w!("Chrome_WidgetWin_1"));
+    h.doc.view.set(Some(chrome));
+    for c in "su3cl3".chars() {
+        crate::click::deliver_key(WM_KEYDOWN, c.to_ascii_uppercase() as u32, true, chrome);
+        h.keys(&c.to_string());
+    }
+    let shown = h.doc.composing_text();
+    assert!(h.composing() && shown.chars().count() == 2, "照常組成兩個字：{shown}");
+    crate::click::deliver_key(WM_KEYDOWN, 0x08, true, chrome);
+    assert_eq!(h.doc.composing_text(), shown);
+    assert!(h.composing());
+    h.host_terminates();
+    destroy(chrome);
 }

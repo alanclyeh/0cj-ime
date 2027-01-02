@@ -3,7 +3,7 @@
 Runs the actual HTML/CSS/JS in Chromium (WebView2 on Windows) and WebKit (WebKitGTK on Linux,
 WKWebView on macOS) at the default window size, 960x680. Requires Playwright; an engine that is
 missing is skipped. The items come from the real `0c-update settings -json` (built with `go build`
-against an empty home, with 標點寬度 set to 所有符號鍵打半形 so one item is disabled), so the texts
+against an empty home, with 標點寬度 set to 所有符號鍵打半形 so dependent items are disabled), so the texts
 and keywords searched here are the ones users get; without Go the test is skipped. Mocks only the
 Tauri command boundary. Does not run an engine or touch personal settings.
 """
@@ -50,7 +50,9 @@ def real_settings():
     return _SETTINGS
 
 
-class SearchTests:
+class PageTests:
+    """The browser, the page and the helpers; also used by product_page_test.py."""
+
     @classmethod
     def setUpClass(cls):
         try:
@@ -143,6 +145,8 @@ class SearchTests:
         """Setting names on a settings page, top to bottom."""
         return self.js("(page) => Array.from(document.querySelectorAll('#page-' + page + ' .row .label')).map((node) => node.firstChild.textContent)", page)
 
+
+class SearchTests(PageTests):
     # ---- the box ----
     def test_box_sits_above_the_navigation_on_every_page_and_is_the_first_tab_stop(self):
         for page, wait in (("overview", "h1"), ("keyboard", ".card .row"), ("update", "h1"), ("vocab", "h1"), ("about", "h1")):
@@ -187,7 +191,7 @@ class SearchTests:
         self.assertGreaterEqual(place["nav"], place["box"][3])
         self.assertLessEqual(place["side"][0], place["side"][1])
         self.search("半形")
-        self.assertEqual(len(self.results()), 4)
+        self.assertEqual(len(self.results()), 7)
         self.assertTrue(self.js("document.querySelector('main').scrollWidth <= document.querySelector('main').clientWidth && document.documentElement.scrollWidth <= 640"))
         self.assertEqual(self.js("Array.from(document.querySelectorAll('#search-results [role=option]')).filter((row) => row.scrollWidth > row.clientWidth + 1).length"), 0)
         self.page.keyboard.press("Enter")
@@ -280,10 +284,13 @@ class SearchTests:
         self.search("半形")
         self.assertEqual(self.shown_page(), ["page-search"])
         self.assertEqual(self.page.locator("#search-title").text_content(), "搜尋「半形」")
-        self.assertEqual(self.page.locator("#search-count").text_content(), "找到 4 個設定。")
+        self.assertEqual(self.page.locator("#search-count").text_content(), "找到 7 個設定。")
         self.assertEqual(self.page.locator("#search-count").get_attribute("aria-live"), "polite")
         rows = self.results()
-        self.assertEqual([row["id"] for row in rows], ["item:ctrl-punctuation", "item:shift-symbol-halfwidth", "item:cjk-latin-space", "item:style-shift-space"])
+        self.assertEqual([row["id"] for row in rows], [
+            "item:ctrl-punctuation", "item:shift-symbol-halfwidth", "item:halfwidth-backslash",
+            "item:halfwidth-underscore", "item:halfwidth-double-quote", "item:cjk-latin-space", "item:style-shift-space",
+        ])
         self.assertEqual(self.js("Array.from(document.querySelectorAll('.search-group')).map((node) => node.textContent)"), ["鍵盤與符號"])
         by = {row["id"]: row for row in rows}
         # 反灰停用的項目：名稱旁是停用原因，值是實際使用的（固定開啟），靠關鍵字找到。
@@ -295,7 +302,7 @@ class SearchTests:
         width = by["item:shift-symbol-halfwidth"]
         self.assertEqual(width["value"], "所有符號鍵打半形")
         self.assertEqual(width["lines"], [["description", "注音模式的符號鍵打全形標點還是半形符號。"], ["options", "選項：Shift＋符號打半形、所有符號鍵打半形"]])
-        self.assertEqual(by["item:cjk-latin-space"]["lines"], [["description", "送出時在中文與英文、數字之間補半形空格；切換中英接著打，只有 macOS 會補。"]])
+        self.assertEqual(by["item:cjk-latin-space"]["lines"], [["description", "送出時在中文與英文、數字之間補半形空格，只看同一次送出的字。"]])
         self.assertEqual(by["item:cjk-latin-space"]["value"], "關閉")
         self.assertEqual(by["item:cjk-latin-space"]["spoken"], "目前：關閉")   # 報讀軟體唸的；「目前：」畫面上看不到
         self.assertLessEqual(self.js("document.querySelector('.result-value .sr-only').getBoundingClientRect().width"), 1)
@@ -305,7 +312,10 @@ class SearchTests:
             self.assertEqual(set(row["marks"]), {"半形"}, row["id"])
         # 預設選取第一筆沒有停用的（標點寬度）：第一筆 Ctrl＋標點是反灰的，照樣列在原位。
         # 清單是 listbox／option，搜尋框用 aria-activedescendant 指著選取的那一個。
-        self.assertEqual([row["selected"] for row in rows], ["false", "true", "false", "false"])
+        self.assertEqual([row["id"] for row in rows if row["selected"] == "true"], ["item:shift-symbol-halfwidth"])
+        for key in ("halfwidth-backslash", "halfwidth-underscore", "halfwidth-double-quote"):
+            option = by["item:" + key]
+            self.assertEqual((option["reason"], option["value"]), (ctrl["reason"], "開啟"))
         self.assertEqual(self.page.locator("#search-input").get_attribute("aria-activedescendant"), rows[1]["domId"])
         self.assertEqual(self.js("document.querySelector('main').scrollTop"), 0)
         self.assertEqual(self.page.locator("#search-input").get_attribute("aria-controls"), "search-results")
@@ -314,14 +324,16 @@ class SearchTests:
         # 側邊欄：沒有目前頁面，命中的頁面標筆數，其他變淡。
         nav = self.nav_state()
         self.assertEqual([name for name, state in nav.items() if state["current"]], [])
-        self.assertEqual({name: state["count"] for name, state in nav.items() if state["count"]}, {"keyboard": "4"})
+        self.assertEqual({name: state["count"] for name, state in nav.items() if state["count"]}, {"keyboard": "7"})
         self.assertEqual(sorted(name for name, state in nav.items() if state["dim"]), sorted(name for name in NAV if name != "keyboard"))
-        self.assertEqual(self.js("document.querySelector('.nav[data-page=keyboard]').textContent"), "鍵盤與符號4，4 個符合")
+        self.assertEqual(self.js("document.querySelector('.nav[data-page=keyboard]').textContent"), "鍵盤與符號7，7 個符合")
+        # 結果不多時整頁剛好一個畫面，不會多出一小段可以捲。
+        self.search("反斜線")
+        self.assertIn("item:halfwidth-backslash", [row["id"] for row in self.results()])
         # 底部的按鍵提示貼在視窗底部。
         self.assertEqual(self.js("Array.from(document.querySelectorAll('.search-keys > span')).map((node) => node.textContent)"), ["↑ ↓ 選擇", "Enter 前往", "Esc 清除，回到原本那一頁"])
         bottom = self.js("document.querySelector('.search-keys').getBoundingClientRect().bottom")
         self.assertAlmostEqual(bottom, 660, delta=1)   # 離視窗底 20px，同設計稿
-        # 結果不多時整頁剛好一個畫面，不會多出一小段可以捲。
         self.assertEqual(self.js("document.querySelector('main').scrollHeight - document.querySelector('main').clientHeight"), 0)
         # 搜尋是純前端：打字沒有多呼叫後端。
         self.assertEqual(self.js("window.testCommands.length"), before)
@@ -406,19 +418,20 @@ class SearchTests:
         # 選取與焦點都留著；設定值變了才重建，值的標籤跟著換。
         self.open("keyboard")
         self.search("半形")
-        self.page.keyboard.press("ArrowDown")
+        for _ in range(4):  # 跳過三個停用的逐鍵開關
+            self.page.keyboard.press("ArrowDown")
         self.js("window.testRow = document.querySelector('[data-result=\"item:cjk-latin-space\"]')")
         self.js("window.dispatchEvent(new Event('focus'))")
         self.page.wait_for_function("window.testCommands.filter((name) => name === 'get_settings').length >= 2")
         self.page.wait_for_timeout(100)
         self.assertTrue(self.js("window.testRow.isConnected && window.testRow === document.querySelector('[data-result=\"item:cjk-latin-space\"]')"))
-        self.assertEqual([row["selected"] for row in self.results()], ["false", "false", "true", "false"])
+        self.assertEqual([row["id"] for row in self.results() if row["selected"] == "true"], ["item:cjk-latin-space"])
         self.assertEqual(self.js("document.activeElement.id"), "search-input")
         self.assertEqual(self.shown_page(), ["page-search"])
         self.js("window.testSettings.items.find((item) => item.key === 'cjk-latin-space').value = 'on'")
         self.js("window.dispatchEvent(new Event('focus'))")
         self.page.wait_for_function("document.querySelector('[data-result=\"item:cjk-latin-space\"] .result-value').lastChild.textContent === '中英文之間'")
-        self.assertEqual([row["selected"] for row in self.results()], ["false", "false", "true", "false"])
+        self.assertEqual([row["id"] for row in self.results() if row["selected"] == "true"], ["item:cjk-latin-space"])
         self.assertEqual(self.errors, [])
 
     def test_multiple_words_must_all_match_and_width_and_case_are_ignored(self):
@@ -469,12 +482,13 @@ class SearchTests:
             self.page.keyboard.press("ArrowUp")
             self.assertEqual(selected(), want)
             self.assertEqual(self.results()[want]["id"], "item:ctrl-punctuation")
-        for want in (1, 2, 3, 3):
+        last = len(self.results()) - 1
+        for want in (*range(1, last + 1), last):
             self.page.keyboard.press("ArrowDown")
             self.assertEqual(selected(), want)
             self.assertEqual(self.page.locator("#search-input").get_attribute("aria-activedescendant"), self.results()[want]["domId"])
         self.page.keyboard.press("ArrowUp")
-        self.assertEqual(selected(), 2)
+        self.assertEqual(selected(), last - 1)
         # 焦點一直在搜尋框，字照樣能打；再打字回到第一個。
         self.assertEqual(self.js("document.activeElement.id"), "search-input")
         self.page.keyboard.type("符")
@@ -659,7 +673,7 @@ class SearchTests:
         self.page.locator("#search-back").click()
         # 回到結果頁：同一個查詢、選取停在剛才那一個，焦點在搜尋框。
         self.assertEqual(self.shown_page(), ["page-search"])
-        self.assertEqual([row["selected"] for row in self.results()], ["false", "false", "true", "false"])
+        self.assertEqual([row["id"] for row in self.results() if row["selected"] == "true"], ["item:halfwidth-backslash"])
         self.assertEqual(self.js("document.activeElement.id"), "search-input")
         self.assertFalse(self.page.locator("#search-back").is_visible())
         # 再前往一次，然後從側邊欄換到別頁：連結消失，查詢字串還在；回到搜尋框就回到結果頁。
@@ -880,24 +894,9 @@ class SearchTests:
         self.assertEqual(self.page.locator("#page-candidates .row.search-hit .label").text_content(), "模糊音")
         self.assertEqual(self.errors, [])
 
-    def test_fuzzy_is_off_with_the_reason_when_the_layout_does_not_use_it(self):
-        # 倉頡三代：四組都停用，值仍是開。開關畫成關閉、不能按，只寫原因；搜尋結果相同。
-        cangjie = json.loads(json.dumps(self.settings))
-        for item in cangjie["items"]:
-            if item["key"].startswith("fuzzy-"):
-                item.update(disabled=True, disabled_reason="倉頡時關閉", disabled_by="keyboard-layout", pending=True)
-        self.open("candidates", settings=cangjie)
-        switch = self.page.locator('[data-focus="fuzzy"]')
-        self.assertEqual((switch.get_attribute("aria-checked"), switch.is_disabled()), ("false", True))
-        self.assertEqual(self.page.locator("#label-fuzzy .badge").all_text_contents(), ["倉頡時關閉"])
-        self.search("捲舌")
-        row = self.results()[0]
-        self.assertEqual((row["id"], row["value"]), ("fuzzy", "關閉"))
-        self.assertIn("倉頡時關閉", row["reason"])
-        self.assertEqual(self.errors, [])
-
     def test_old_updater_without_keywords_still_searches_names_and_descriptions(self):
         old = json.loads(json.dumps(self.settings))
+        old["items"] = [item for item in old["items"] if not item["key"].startswith("halfwidth-")]
         for item in old["items"]:
             item.pop("keywords", None)
         self.open("keyboard", old)

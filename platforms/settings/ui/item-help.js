@@ -23,9 +23,7 @@
   }
 
   // 這一項的說明連結；沒有、或不是官網說明文件的網址時回 null（不顯示連結）。
-  // macOS 版（0cj）的 repo 沒有對應的逐項說明，不顯示，也不連官網。
-  function url(item, platform) {
-    if (window.ZcBrand(platform).mac) return null;
+  function url(item) {
     const value = item && item.help_url;
     return typeof value === 'string' && value.length <= 300 && GUIDE.test(value) && !value.includes('..') && !value.includes('//', 8) ? value : null;
   }
@@ -34,8 +32,8 @@
   const PAGE_ANCHORS = { styles: 'input-styles', update: 'update-mode', vocab: 'vocab' };
 
   // 這一頁的說明連結；沒有的頁面回 null。
-  function pageUrl(page, platform) {
-    return Object.prototype.hasOwnProperty.call(PAGE_ANCHORS, page) ? url({ help_url: 'https://0c.biggo.com/guide/settings/#' + PAGE_ANCHORS[page] }, platform) : null;
+  function pageUrl(page) {
+    return Object.prototype.hasOwnProperty.call(PAGE_ANCHORS, page) ? url({ help_url: 'https://0c.biggo.com/guide/settings/#' + PAGE_ANCHORS[page] }) : null;
   }
 
   window.ZcItemHelp = { hint, url, pageUrl };

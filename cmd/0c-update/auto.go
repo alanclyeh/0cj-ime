@@ -20,13 +20,14 @@ import (
 	"github.com/0c-biggo/0c-ime/internal/product"
 	"github.com/0c-biggo/0c-ime/internal/settings"
 	"github.com/0c-biggo/0c-ime/internal/update"
+	"github.com/0c-biggo/0c-ime/internal/zigen"
 )
 
-// DefaultFeed 是這個平台的已簽章索引（測試替換）；空白表示沒有更新來源（autoupdate.ErrNoSource）。
-var DefaultFeed = product.Feed
+// DefaultFeed 是正式發布的已簽章索引（S3 bucket 0c-releases，公開路徑 https://s3.biggo.com/0c-releases/<key>）。
+const DefaultFeed = product.Feed
 
 // pointerSince 是第一個認得引擎指標的完整安裝版本；更舊的外殼只能以完整安裝更新。
-const pointerSince = "0.1.0-dev.18"
+var pointerSince = product.Since("0.1.0-dev.18")
 
 // unattendedInstall：這次安裝由背景自動更新執行、沒有使用者在看（macOS 的輸入法程式交接只在使用者離開時做，#178）。
 // 終端機、.pkg 與設定程式「立即安裝」（finish）都是使用者自己執行的安裝。這個程式一次只執行一個命令。
@@ -54,9 +55,6 @@ func (p *system) Running(context.Context) (string, bool, error) {
 	return info["version"], running, err
 }
 func (p *system) Fetch(ctx context.Context, lastSerial uint64) (*update.SignedFeed, error) {
-	if p.feed == "" {
-		return nil, autoupdate.ErrNoSource
-	}
 	f, _, err := update.ReadSignedFeed(ctx, update.Client(), p.feed, update.TrustedKeys(), time.Now(), lastSerial)
 	if err == nil {
 		// 索引上的版本還沒有更新內容的快取時順便取一次（#410）；取不到不影響這次查詢。
@@ -105,6 +103,10 @@ func (p *system) Prepare(_ context.Context, archive string, t autoupdate.Target)
 	return autoupdate.PrepareCore(p.base, scratchRoot(), archive, t, goos, arch, layout)
 }
 func (p *system) SwitchCore(dir, version string) error {
+	if product.Zigen {
+		_, old := offlineEngine(p.base)
+		zigen.PreserveDayi(p.base, old, filepath.Join(p.base, filepath.FromSlash(dir), "data"))
+	}
 	return autoupdate.SwitchPointer(p.base, dir, version)
 }
 func (p *system) RevertCore(dir string) error { return autoupdate.RevertPointer(p.base, dir) }
@@ -249,9 +251,9 @@ func installStagedShell(p *system) error {
 
 func updaterName() string {
 	if runtime.GOOS == "windows" {
-		return "0c-update.exe"
+		return product.ID + "-update.exe"
 	}
-	return "0c-update"
+	return product.ID + "-update"
 }
 
 // stableUpdater 是排程執行的 0c-update 位置，不隨版本目錄移動。
@@ -362,7 +364,7 @@ func autoCommand(action string, args []string) (resultErr error) {
 			}
 		}
 		if len(values) != 1 || (values[0] != autoupdate.ModeAuto && values[0] != autoupdate.ModeAsk && values[0] != autoupdate.ModeManual) {
-			return fmt.Errorf("用法：0c-update mode auto|ask|manual [-json]")
+			return fmt.Errorf("用法：" + product.ID + "-update mode auto|ask|manual [-json]")
 		}
 		if !jsonRequested {
 			return editState(base, func(s *autoupdate.State) { s.Mode = values[0] })
@@ -378,7 +380,7 @@ func autoCommand(action string, args []string) (resultErr error) {
 		}{contractSchema, true, s.Mode})
 	case "pause":
 		if len(args) != 1 {
-			return fmt.Errorf("用法：0c-update pause <天數>，例如 pause 7")
+			return fmt.Errorf("用法：" + product.ID + "-update pause <天數>，例如 pause 7")
 		}
 		var days int
 		if _, err := fmt.Sscan(args[0], &days); err != nil || days < 1 || days > 30 {
@@ -396,7 +398,7 @@ func autoCommand(action string, args []string) (resultErr error) {
 		}
 		_, hashError := hex.DecodeString(*hash)
 		if flags.NArg() != 0 || !update.ValidVersion(*target) || len(*hash) != 64 || hashError != nil || strings.ToLower(*hash) != *hash {
-			return fmt.Errorf("用法：0c-update snooze -target <版本> -target-sha256 <SHA-256>")
+			return fmt.Errorf("用法：" + product.ID + "-update snooze -target <版本> -target-sha256 <SHA-256>")
 		}
 		return autoupdate.SnoozeNotice(base, *target, *hash, time.Now())
 	case "protocol":
@@ -453,7 +455,7 @@ func autoCommand(action string, args []string) (resultErr error) {
 			flags.Func("test-remind", "E2E：已準備未生效多久後提醒", durationFlag(&test.RemindAfter))
 		}
 		if len(args) == 0 {
-			return fmt.Errorf("用法：0c-update schedule install|remove|repair|status|open-settings [-feed URL|default] [-notify]")
+			return fmt.Errorf("用法：" + product.ID + "-update schedule install|remove|repair|status|open-settings [-feed URL|default] [-notify]")
 		}
 		sub := args[0]
 		if err := flags.Parse(args[1:]); err != nil {
@@ -590,7 +592,7 @@ func autoCommand(action string, args []string) (resultErr error) {
 	p := &system{base: base, feed: *feed, consent: action == "finish", atLogin: *login}
 	if *login && !p.ReloadsShell() {
 		if err := installStagedShell(p); err != nil {
-			fmt.Fprintln(os.Stderr, "0c-update: 登入時安裝排定的更新失敗：", err)
+			fmt.Fprintln(os.Stderr, product.ID+"-update: 登入時安裝排定的更新失敗：", err)
 		}
 	}
 	// macOS 的 launchd 在登入時以 auto 喚起（不帶 -login）；新安裝的輸入法要重新登入後才登記得到，所以每次都補試。
@@ -600,7 +602,7 @@ func autoCommand(action string, args []string) (resultErr error) {
 	if *login || retriesInputMethodEveryRun {
 		if s, err := autoupdate.Load(base); err == nil && (s.ProfileAtLogin || inputSourcePending(base)) {
 			if err := retryLoginInputMethod(action == "auto" && !*asJSON && !*report); err != nil {
-				fmt.Fprintln(os.Stderr, "0c-update: 加入輸入法清單失敗：", err)
+				fmt.Fprintln(os.Stderr, product.ID+"-update: 加入輸入法清單失敗：", err)
 			} else if s.ProfileAtLogin { // macOS 只有記號時不必改狀態檔；改了也不印狀態，免得混進 -json 的結果
 				_, _ = autoupdate.EditState(base, func(s *autoupdate.State) error { s.ProfileAtLogin = false; return nil })
 			}
@@ -686,15 +688,13 @@ func notifyOutcome(s *autoupdate.State, err error) {
 	if s != nil {
 		installed, _ = (&system{base: basePath()}).Installed()
 	}
-	_ = notify(autoupdate.Notice{Title: product.Title, Body: outcomeBody(s, err, installed, time.Now())})
+	_ = notify(autoupdate.Notice{Title: product.Name, Body: outcomeBody(s, err, installed, time.Now())})
 }
 
 func outcomeBody(s *autoupdate.State, err error, installed string, now time.Time) string {
 	switch {
 	case err != nil:
 		return "更新沒有完成：" + err.Error()
-	case s.Target == nil && s.LastError == autoupdate.ErrNoSource.Error():
-		return s.LastError + "。"
 	case s.Target == nil && s.CheckFailures > 0:
 		return "目前無法連線更新伺服器，稍後會自動再試。"
 	case s.Stage == autoupdate.StageActive || s.Stage == autoupdate.StageIdle:
@@ -762,7 +762,7 @@ func settleInstalledShell(base string) {
 		_, err := co.ConfirmShell(ctx)
 		if !errors.Is(err, autoupdate.ErrUpdateInProgress) {
 			if err != nil {
-				fmt.Fprintln(os.Stderr, "0c-update: 更新狀態未核對：", err)
+				fmt.Fprintln(os.Stderr, product.ID+"-update: 更新狀態未核對：", err)
 			}
 			return
 		}
@@ -836,13 +836,13 @@ func afterInstall() {
 	// 0.2.3 以前的 worker 會讓 onnxruntime 留下未送出的遙測事件；新版不再讀寫，安裝後刪掉，免得別的程式送出（docs/46）。
 	if home, err := os.UserHomeDir(); err == nil {
 		if err := bundle.RemoveTelemetryQueue(home); err != nil {
-			fmt.Fprintln(os.Stderr, "0c-update: 舊的推論元件遙測暫存未刪除：", err)
+			fmt.Fprintln(os.Stderr, product.ID+"-update: 舊的推論元件遙測暫存未刪除：", err)
 		}
 	}
 	// Windows：第一次安裝（或從還沒有這一步的版本更新）時把靈犀注音加入這個帳號的輸入法清單（#191）。
 	listInputMethod(basePath())
 	if err := installSchedule(basePath()); err != nil {
-		fmt.Fprintln(os.Stderr, "0c-update: 自動更新排程未建立：", err)
+		fmt.Fprintln(os.Stderr, product.ID+"-update: 自動更新排程未建立：", err)
 		return
 	}
 	_ = setScheduleRemoved(basePath(), false)
@@ -855,7 +855,7 @@ func afterInstall() {
 // 立刻清掉，選單才不會繼續顯示「立即安裝」同一版。失敗只提示，下一次查詢也會清掉。
 func forgetInstalledTarget(installed string) {
 	if _, err := autoupdate.ForgetInstalled(basePath(), installed); err != nil {
-		fmt.Fprintln(os.Stderr, "0c-update: 更新待辦未清除：", err)
+		fmt.Fprintln(os.Stderr, product.ID+"-update: 更新待辦未清除：", err)
 	}
 }
 
@@ -905,9 +905,9 @@ func printState(s *autoupdate.State) {
 		fmt.Printf("待處理：%s（自 %s）%s\n", s.Blocked.Reason, s.Blocked.Since.Local().Format("2006-01-02 15:04"), s.Blocked.Detail)
 		switch s.Blocked.Reason {
 		case "needs_consent":
-			fmt.Println("執行 0c-update finish 完成安裝。")
+			fmt.Println("執行 " + product.ID + "-update finish 完成安裝。")
 		case "needs_download":
-			fmt.Println("執行 0c-update download-now 下載，下載好後再執行 0c-update finish 安裝。")
+			fmt.Println("執行 " + product.ID + "-update download-now 下載，下載好後再執行 " + product.ID + "-update finish 安裝。")
 		case "needs_relogin":
 			if !shellWithoutRelogin {
 				fmt.Println("登出再登入後生效。")
@@ -917,11 +917,7 @@ func printState(s *autoupdate.State) {
 	if !s.LastSuccess.IsZero() {
 		fmt.Printf("上次成功查詢：%s\n", s.LastSuccess.Local().Format("2006-01-02 15:04"))
 	}
-	switch s.LastError {
-	case "":
-	case autoupdate.ErrNoSource.Error():
-		fmt.Println(s.LastError + "。")
-	default:
+	if s.LastError != "" {
 		fmt.Printf("上次查詢失敗：%s\n", s.LastError)
 	}
 }
@@ -939,7 +935,7 @@ func statusJSON(installed string, diagnostics bool) error {
 }
 
 func statusMap(base, installed string, dial autoupdate.Dialer) map[string]any {
-	out := map[string]any{"schema": contractSchema, "installed": installed, "engine": autoupdate.PointerVersion(base)}
+	out := map[string]any{"schema": contractSchema, "product": thisProduct, "installed": installed, "engine": autoupdate.PointerVersion(base)}
 	out["runtime"] = modelStatus(dial)
 	// #181：怎麼更新（self／package-manager），以及這台電腦上找得到的安裝（Linux；外殼用的那一份 active）。
 	managed := packageManaged()
@@ -981,7 +977,18 @@ func statusMap(base, installed string, dial autoupdate.Dialer) map[string]any {
 		for _, p := range fuzzy.Pairs() {
 			fuzzyModes[p.ID()] = st.FuzzyConfig().Mode(p).String()
 		}
-		out["settings"] = map[string]any{"selection": st.Selection, "punctuation": st.Punctuation, "document_context": st.DocumentContext, "mixed_input": st.MixedInput, "english_autocomplete": st.EnglishAutocomplete, "left_shift": st.LeftShift, "shift_tap_ms": st.ShiftTapMillis(), "esc_clear": st.EscClear, "space_selects": st.SpaceSelects, "advance_after_select": st.AdvanceAfterSelect, "chinese_completion": st.ChineseCompletion, "right_accepts_rewrite": st.RightAcceptsRewrite, "output_simplified": st.OutputSimplified, "simplified_hotkey": st.SimplifiedHotkey, "ctrl_punctuation": st.CtrlPunctuation, "shift_symbol_halfwidth": st.ShiftSymbolHalfwidth, "all_symbols_halfwidth": st.AllSymbolsHalfwidth, "cjk_latin_space": st.CJKLatinSpace, "cjk_digit_space": st.CJKDigitSpace, "zhuyin_error_hint": st.ZhuyinErrorHint, "cangjie_typo_guess": st.CangjieTypoGuess, "cangjie_hide_rare": st.CangjieHideRare, "personal_learning": st.PersonalLearning, "caps_lock_english": st.CapsLockEnglish, "mode_switch_hint": st.ModeSwitchHint, "candidate_size": st.CandidateSize, "toneless": st.Toneless, "keyboard_layout": st.KeyboardLayout, "fuzzy": fuzzyModes}
+		values := map[string]any{"selection": st.Selection, "punctuation": st.Punctuation, "document_context": st.DocumentContext, "mixed_input": st.MixedInput, "english_autocomplete": st.EnglishAutocomplete, "left_shift": st.LeftShift, "shift_tap_ms": st.ShiftTapMillis(), "esc_clear": st.EscClear, "space_selects": st.SpaceSelects, "advance_after_select": st.AdvanceAfterSelect, "chinese_completion": st.ChineseCompletion, "auto_candidates": st.AutoCandidates, "right_accepts_rewrite": st.RightAcceptsRewrite, "output_simplified": st.OutputSimplified, "simplified_hotkey": st.SimplifiedHotkey, "ctrl_punctuation": st.CtrlPunctuation, "shift_symbol_halfwidth": st.ShiftSymbolHalfwidth, "all_symbols_halfwidth": st.AllSymbolsHalfwidth, "cjk_latin_space": st.CJKLatinSpace, "cjk_digit_space": st.CJKDigitSpace, "zhuyin_error_hint": st.ZhuyinErrorHint, "personal_learning": st.PersonalLearning, "caps_lock_english": st.CapsLockEnglish, "caps_lock_off_on_zhuyin": st.CapsLockOffOnZhuyin, "mode_switch_hint": st.ModeSwitchHint, "candidate_size": st.CandidateSize, "candidate_rows": st.CandidateRows, "toneless": st.Toneless, "keyboard_layout": st.KeyboardLayout, "fuzzy": fuzzyModes}
+		if product.Zigen { // 只對注音有作用的不帶
+			for _, key := range []string{"selection", "punctuation", "mixed_input", "auto_candidates", "right_accepts_rewrite", "caps_lock_off_on_zhuyin", "toneless", "keyboard_layout", "fuzzy", "left_shift", "candidate_rows"} {
+				delete(values, key)
+			}
+			values["dayi_address"] = st.DayiAddress
+		} else {
+			values["halfwidth_backslash"] = st.HalfwidthBackslash
+			values["halfwidth_underscore"] = st.HalfwidthUnderscore
+			values["halfwidth_double_quote"] = st.HalfwidthDoubleQuote
+		}
+		out["settings"] = values
 	}
 	return out
 }

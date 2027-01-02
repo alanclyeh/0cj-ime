@@ -4,9 +4,12 @@
 #include "decode.h"
 #include "english.h"
 #include "neural.h"
+#include "roots.h"
 
 // 每個輸入框獨立持有組字和選字狀態。詞庫、語言模型及個人模型由宿主維護。
 typedef struct zc_session zc_session;
+enum { ZC_PAGE_MAX=30 }; // 一頁最多幾個候選：六排、每排五個
+
 typedef struct {
     double margin, short_extra, per_extra, neural_extra;
 } zc_auto_policy;
@@ -33,21 +36,32 @@ typedef struct {
     bool caps_lower, horizontal, reopen_tone, up_cycle, space_select, enter_commit;
 } zc_input_style;
 
+// 輸入法種類，與使用者選的注音鍵盤排列無關。詞庫種類不合時 zc_session_new 回傳 NULL。
+// 靈米（嘸蝦米碼表）與自訂碼表用使用者匯入的碼表，行列與大易用資料包裡的，打法同倉頡。
+typedef enum {
+    ZC_KIND_ZHUYIN, ZC_KIND_QUICK, ZC_KIND_CANGJIE, ZC_KIND_LINGMI, ZC_KIND_TABLE, ZC_KIND_ARRAY, ZC_KIND_DAYI, ZC_KINDS
+} zc_input_kind;
+
 typedef struct {
+    zc_input_kind kind;
+    zc_personal *root_words; // 字根產品共用的詞面紀錄與自訂詞，不用這份模型解碼字根
+    const zc_table *table; // 靈米以後的種類才有，借用到 session 結束
+    const zc_lexicon *char_frequency; // 碼表猜字用的字頻：倉頡的詞庫，借用到 session 結束。沒有就看單獨成詞的頻率
+    bool dayi_address; // 大易的 ' [ ] - \ ` 打號路街鄉鎮巷，預設是標點
     zc_layout layout;
     zc_input_style style;
     bool esc_keep_composition, space_inserts_space, advance_after_select;
-    bool chinese_completion_off; // 停用中文續字（含倉頡聯想），保留同音改寫及英文補字
+    bool auto_candidates; // 組字時預覽候選，Shift＋數字選字
+    bool chinese_completion_off; // 停用中文續字，保留同音改寫及英文補字
     bool right_accepts_rewrite; // 句尾 → 也接受已顯示的改字建議，預設關閉
     bool error_hint, english_autocomplete, caps_lock_english, no_learning;
-    bool cangjie_guess; // 倉頡碼看得出打錯時，列出改一鍵就能打出的字
     bool shift_symbol_halfwidth, all_symbols_halfwidth, ctrl_punct;
+    bool halfwidth_backslash, halfwidth_underscore, halfwidth_double_quote; // 只有指定的鍵照鍵帽打半形（#145）
     bool disable_emoji, hide_equals; // 預設等號開啟 Emoji，第一項可選回等號
     bool mixed_input, vocab_keys; // vocab_keys 對應 Preview02 的組字加詞與反悔鍵
     const zc_english *dictionary;
-    zc_charfreq *chars; // NULL 時聲調選填會在建立 session 時自行建表
+    zc_charfreq *chars; // NULL 時由 engine 建一份共用，直接建立 session 則自行建表
     double document_weight; // 文件末詞和句首機率混合的權重，桌面 0.1，(0,1] 外停用
-    bool hide_rare; // 倉頡先不列罕用字，按 Tab 展開
     bool document_context_off; // 忽略宿主的前文確認
     bool output_simplified; // 送出時依 tw2s 和詞條讀音轉成簡體
     bool cjk_latin_space, cjk_digit_space; // 只在送出時補漢字與半形英文、數字之間的空格
@@ -61,12 +75,16 @@ typedef struct {
     unsigned candidate_columns; // 0 或 1 直排，2..5 多排，大於 5（目前傳 10，快照回報每頁個數 8、9 或 10）橫排
     bool candidate_before_cursor;
     unsigned candidate_page_size; // 8、9 或預設 10
+    unsigned candidate_rows; // 中文多排一頁幾排：4 或 6，其他值照每頁個數排（兩排，每排四個時三排）
     const zc_punctuator *punct; // 借用至 session 結束，NULL 表示停用補標點
     const zc_rerank_options *rerank; // 借用唯讀設定與字表，NULL 時只用統計解碼
     const zc_auto_policy *auto_policy; // 借用至 session 結束，NULL 使用預設近音門檻
     const zc_tuning *tuning; // 建立時複製，NULL 沿用桌面預設
     bool english_context; // 觸控混打可將組字內緊鄰的英文詞當成中文的前詞（APP#33）
 } zc_options;
+// 關掉只對注音有意義的選項，建立速成或倉頡輸入框時會套用。新增注音專屬選項時也要列進去。
+void zc_root_options(zc_options *o);
+zc_personal *zc_root_personal(const zc_lexicon *lex); // 字根用的空白個人資料，帶字根的語言模型權重
 
 typedef enum {
     ZC_KEY, ZC_VIEW, ZC_CANCEL, ZC_COMMIT, ZC_TOGGLE, ZC_MODE, ZC_CAPS_LOCK, ZC_PAUSE,
@@ -74,9 +92,6 @@ typedef enum {
     ZC_SYMBOL, ZC_NINE_READING, ZC_BACKSPACE, ZC_FIX, ZC_CONTEXT, ZC_PREDICT,
     ZC_FORGET, ZC_UNLEARN, ZC_LITERAL, ZC_ACCEPT_COMPLETION, ZC_UNHANDLED
 } zc_action;
-
-// 同 proto.Request.LeftClass。
-typedef enum { ZC_LEFT_UNKNOWN, ZC_LEFT_OTHER, ZC_LEFT_HAN, ZC_LEFT_LATIN, ZC_LEFT_DIGIT } zc_left;
 
 typedef struct {
     zc_action action;
@@ -92,8 +107,6 @@ typedef struct {
     uint64_t context_id; // on=true 時回傳前一次提交的確認碼
     bool digit_known, digit_before; // 外殼可在未組字時告知游標前是否為半形數字
     bool restore; // ZC_TOGGLE 立即切回注音，外殼已確認中間沒有其他操作
-    bool show_hint; // ZC_CONTEXT：外殼會顯示回應的 suggestion，倉頡聯想只在這時提示
-    zc_left left; // 游標前一個字的類別（自動加空格）；ZC_LEFT_UNKNOWN 是外殼沒回報
 } zc_request;
 
 enum { ZC_NINE_MAX=12 };
@@ -130,14 +143,17 @@ typedef struct {
     size_t cursor, utf16;
     uint64_t revision, context_id; // 本次提交可確認時才附 context_id
     bool handled, composing, english, bell, paused, caps_lock, caps_english, output_simplified, full_width;
-    size_t page, pages, highlight, start, length, count, first_id;
+    size_t page, pages, start, length, count, first_id;
+    int highlight; // 反白的候選在這一頁的位置，-1 是沒有
     const char *kind; // emoji、kaomoji、phrases、start，其他為 NULL
-    size_t ids[10]; // 選取用的固定 ID，first_id 僅代表本頁在清單中的起點
-    const char *items[10], *notes[10], *labels[10];
-    char keys[10]; // 每項的 ASCII 選字鍵，英文補全為 0
+    size_t ids[ZC_PAGE_MAX]; // 選取用的固定 ID，first_id 僅代表本頁在清單中的起點
+    const char *items[ZC_PAGE_MAX], *notes[ZC_PAGE_MAX], *labels[ZC_PAGE_MAX];
+    char keys[ZC_PAGE_MAX]; // 每項的 ASCII 選字鍵，英文補全為 0；空白是空白鍵，'\1' 表示現在按不到
     const char *title;
     unsigned columns;
     bool step_keys; // 可用 j／k 移到相鄰詞
+    bool preview; // 注音組字時預覽候選，保留原有注音鍵與補全操作
+    bool auto_listed; // 速成打完字自動列出、還沒在選字：空白翻頁，方向鍵照舊移動游標
     const zc_range *corrected; // 自動修正區段，Unicode 字元位置 [begin,end)
     size_t corrected_count;
     zc_range marked; // 組字加詞的標示範圍 [begin,end)，優先於 corrected
@@ -149,6 +165,7 @@ typedef struct {
     size_t nine_count;
     zc_nine_readings nine; // count 為 0 時沒有可選讀音
     zc_hint reading_hint, suggestion_edit;
+    bool suggestion_right; // 用 → 接受提示，不是 Tab
 } zc_snapshot;
 
 // 依 ctrl_punct 的對照順序列出可送進引擎的 Ctrl＋標點。

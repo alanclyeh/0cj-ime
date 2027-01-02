@@ -121,7 +121,7 @@ var Standard Layout = withPunct(standardPunct, NameStandard,
 
 // etenPunct 是倚天 41 鍵的標點：' 是 ㄘ，頓號只用 \（標準排列本來就可以）；其他同標準排列。
 // 倚天的注音鍵（, . / ; ' - =）用掉的是未按 Shift 的字元，Shift 組合（< > ? : "）照舊是標點，
-// 與新酷音、小麥注音的倚天排列相同。= 是 ㄦ，所以倚天排列下沒有 = 開 Emoji 選單（見 session）。
+// 與新酷音、小麥注音的倚天排列相同。單按 = 是 ㄦ，從符號表按 = 開 Emoji 選單（見 session）。
 var etenPunct = map[rune]string{
 	'<': "，", '>': "。", '?': "？", ':': "：", '"': "；", '!': "！", '~': "～",
 	'[': "「", ']': "」", '{': "『", '}': "』", '\\': "、", '(': "（", ')': "）", '&': "＆",
@@ -143,9 +143,8 @@ const (
 	NameStandard = "standard"
 	NameETen     = "eten"
 	NameHsu      = "hsu"
-	NamePinyin   = "pinyin"  // 漢語拼音（#324）
-	NameXiaohe   = "xiaohe"  // 小鶴雙拼
-	NameCangjie  = "cangjie" // 倉頡三代
+	NamePinyin   = "pinyin" // 漢語拼音（#324）
+	NameXiaohe   = "xiaohe" // 小鶴雙拼
 )
 
 // ByName 依名稱回傳排列；不認得的名稱回傳 false。
@@ -161,8 +160,6 @@ func ByName(name string) (Layout, bool) {
 		return Pinyin, true
 	case NameXiaohe:
 		return Xiaohe, true
-	case NameCangjie:
-		return Cangjie, true
 	}
 	return nil, false
 }

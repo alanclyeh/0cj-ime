@@ -5,7 +5,6 @@ const test = require('node:test');
 const assert = require('node:assert');
 
 globalThis.window = globalThis;
-require('../ui/brand.js');
 require('../ui/vocab-text.js');
 const T = window.ZcVocabText;
 

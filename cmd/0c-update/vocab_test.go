@@ -21,6 +21,7 @@ import (
 	"github.com/0c-biggo/0c-ime/internal/autoupdate"
 	"github.com/0c-biggo/0c-ime/internal/datapack"
 	"github.com/0c-biggo/0c-ime/internal/enginedir"
+	"github.com/0c-biggo/0c-ime/internal/product"
 	"github.com/0c-biggo/0c-ime/internal/userlock"
 )
 
@@ -75,12 +76,12 @@ func nativeVocabHome(t *testing.T) string {
 	if err := os.MkdirAll(base, 0700); err != nil {
 		t.Fatal(err)
 	}
-	exe := filepath.Join(home, ".local/bin/0c-server")
+	exe := filepath.Join(home, ".local/bin", enginedir.Executable())
 	switch runtime.GOOS {
 	case "darwin":
-		exe = filepath.Join(home, "Library/Input Methods/0cj.app/Contents/MacOS/0c-server")
+		exe = filepath.Join(home, "Library/Input Methods", product.MacApp, "Contents/MacOS", enginedir.Executable())
 	case "windows":
-		exe = filepath.Join(base, "versions/test/0c-server.exe")
+		exe = filepath.Join(base, "versions/test", enginedir.Executable())
 		if err := os.WriteFile(filepath.Join(base, "install-receipt.json"), []byte(`{"directory":"versions/test"}`), 0600); err != nil {
 			t.Fatal(err)
 		}
@@ -88,7 +89,8 @@ func nativeVocabHome(t *testing.T) string {
 	if err := os.MkdirAll(filepath.Dir(exe), 0700); err != nil {
 		t.Fatal(err)
 	}
-	raw, err := os.ReadFile(filepath.Join(dir, enginedir.Executable()))
+	// make native-server 的建置產物均為 0c-server，打包時才換產品名稱。
+	raw, err := os.ReadFile(filepath.Join(dir, "0c-server"+filepath.Ext(enginedir.Executable())))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -133,7 +135,7 @@ func TestVocabOffline(t *testing.T) {
 	if r, _ := vocabDo(noEngine, base, proto.VocabRequest{Op: proto.VocabList}); r.Total != 2 {
 		t.Fatalf("寫回檔案：%+v", r)
 	}
-	for _, op := range []string{proto.VocabLearned, proto.VocabUnlearn, proto.VocabForgotten, proto.VocabRelearn, proto.VocabLearnedUndo, proto.VocabCangjieMisses, proto.VocabCangjieForget} {
+	for _, op := range []string{proto.VocabLearned, proto.VocabUnlearn, proto.VocabForgotten, proto.VocabRelearn, proto.VocabLearnedUndo} {
 		if _, err := vocabDo(noEngine, base, proto.VocabRequest{Op: op, Texts: []string{"世傑"}}); err == nil || !strings.Contains(err.Error(), "學到的詞") {
 			t.Fatalf("%s：學到的詞只能交給引擎：%v", op, err)
 		}

@@ -10,6 +10,7 @@
 #include "codec.h"
 #include "data.h"
 #include "user_file.h"
+#include "table.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -17,6 +18,8 @@
 
 typedef struct {
     zc_data *data;
+    const char *data_dir;
+    zc_table_file *table; // 行列、大易
     zc_personal *model;
     zc_custom *vocab;
     zc_session *session;
@@ -88,18 +91,26 @@ static bool fuzzy_eval(console *c, field *eval, zc_options *options) {
 }
 
 static bool input_options(console *c, field *obj, zc_options *out) {
-    static const char *const layouts[]={"standard","eten","hsu","pinyin","xiaohe","cangjie"};
+    static const char *const layouts[]={"standard","eten","hsu","pinyin","xiaohe"};
     const char *keyboard=zc_ipc_string(obj,"Layout");
     if (!keyboard) return false;
     size_t i=0;
     while (i<sizeof(layouts)/sizeof(*layouts) && strcmp(keyboard,layouts[i])) ++i;
     if (i==sizeof(layouts)/sizeof(*layouts)) return false;
+    static const struct { const char *name; zc_input_kind kind; } kinds[]={
+        {"cangjie",ZC_KIND_CANGJIE},{"quick",ZC_KIND_QUICK},{"array",ZC_KIND_ARRAY},{"dayi",ZC_KIND_DAYI}};
+    const char *name=yyjson_get_str(yyjson_obj_get(obj,"Kind"));
+    zc_input_kind kind=ZC_KIND_ZHUYIN;
+    for (size_t k=0; name && k<sizeof(kinds)/sizeof(*kinds); ++k) if (!strcmp(name,kinds[k].name)) kind=kinds[k].kind;
+    if (name && kind==ZC_KIND_ZHUYIN) return false;
     *out=(zc_options){
+        .kind=kind,
         .layout=(zc_layout)i,
         .dictionary=zc_data_english(c->data),
         .document_weight=zc_data_document_weight(c->data),
         .selection_keys=zc_ipc_string(obj,"SelectionKeys"),
         .candidate_columns=(unsigned)yyjson_get_uint(yyjson_obj_get(obj,"CandidateColumns")),
+        .candidate_rows=(unsigned)yyjson_get_uint(yyjson_obj_get(obj,"CandidateRows")),
         .candidate_before_cursor=enabled(obj,"CandidateBeforeCursor"),
         .fuzzy_select=(unsigned)yyjson_get_uint(yyjson_obj_get(obj,"FuzzySelect")),
         .fuzzy_auto=(unsigned)yyjson_get_uint(yyjson_obj_get(obj,"FuzzyAuto")),
@@ -115,14 +126,17 @@ static bool input_options(console *c, field *obj, zc_options *out) {
         .space_inserts_space=enabled(obj,"SpaceInsertsSpace"),
         .advance_after_select=enabled(obj,"AdvanceAfterSelect"),
         .chinese_completion_off=enabled(obj,"ChineseCompletionOff"),
+        .auto_candidates=enabled(obj,"AutoCandidates"),
         .right_accepts_rewrite=enabled(obj,"RightAcceptsRewrite"),
         .ctrl_punct=enabled(obj,"CtrlPunct"),
         .shift_symbol_halfwidth=enabled(obj,"ShiftSymbolHalfwidth"),
         .all_symbols_halfwidth=enabled(obj,"AllSymbolsHalfwidth"),
+        .halfwidth_backslash=enabled(obj,"HalfwidthBackslash"),
+        .halfwidth_underscore=enabled(obj,"HalfwidthUnderscore"),
+        .halfwidth_double_quote=enabled(obj,"HalfwidthDoubleQuote"),
         .cjk_latin_space=enabled(obj,"CJKLatinSpace"),
         .cjk_digit_space=enabled(obj,"CJKDigitSpace"),
         .error_hint=enabled(obj,"ZhuyinErrorHint"),
-        .cangjie_guess=enabled(obj,"CangjieGuess"),
         .no_learning=enabled(obj,"NoLearning"),
         .caps_lock_english=enabled(obj,"CapsLockEnglish"),
         .output_simplified=enabled(obj,"OutputSimplified")
@@ -133,6 +147,25 @@ static bool input_options(console *c, field *obj, zc_options *out) {
 static bool configure(console *c, field *obj, const char *path) {
     zc_options options;
     if (!input_options(c,obj,&options)) return false;
+    if (options.kind!=ZC_KIND_ZHUYIN) {
+        // 字根不讀寫個人資料。
+        const zc_lexicon *lex=NULL;
+        if (path) return false;
+        if (options.kind==ZC_KIND_QUICK) lex=zc_data_quick(c->data);
+        else if (options.kind==ZC_KIND_CANGJIE) lex=zc_data_cangjie(c->data);
+        else {
+            zc_table_free(c->table);
+            c->table=zc_table_builtin(c->data_dir,yyjson_get_str(yyjson_obj_get(obj,"Kind")));
+            if (!c->table) return false;
+            options.table=zc_table_get(c->table);
+            options.char_frequency=zc_data_cangjie(c->data);
+            options.selection_keys=options.table->select;
+            lex=options.table->lex;
+        }
+        zc_personal_free(c->model);
+        c->model=lex ? zc_root_personal(lex) : NULL;
+        if (!c->model) return false;
+    }
     c->replay=enabled(obj,"Replay");
     c->evaluation=enabled(obj,"Evaluation");
     if (c->evaluation && (path || !c->replay)) return false;
@@ -204,7 +237,7 @@ static bool fresh(console *c, field *obj) {
     if (keyboard) {
         if (!input_options(c,keyboard,&options)) return false;
         // 字頻表只讀取同一份系統詞庫和語言模型。逐句重建輸入框時可重用。
-        if (options.toneless || zc_pinyin_family(options.layout)) {
+        if (options.toneless || options.layout>=ZC_PINYIN) {
             if (!c->chars) c->chars=zc_charfreq_new(zc_data_lexicon(c->data),zc_data_lm(c->data));
             if (!c->chars) return false;
             options.chars=c->chars;
@@ -409,7 +442,7 @@ static bool exchange(console *c, const char *line, const char *path) {
 int zc_host_stdio(int argc, char **argv) {
     if (argc!=3 && argc!=4) return 2;
     const char *failed=NULL;
-    console c={.data=zc_data_open(argv[2],&failed)};
+    console c={.data=zc_data_open(argv[2],&failed),.data_dir=argv[2]};
     if (!c.data) {
         fprintf(stderr,"無法讀取資料包 %s\n",failed ? failed : argv[2]);
         return 1;
@@ -444,6 +477,7 @@ done:
     zc_personal_free(c.model);
     zc_custom_free(c.vocab);
     zc_recall_free(&c.recall);
+    zc_table_free(c.table);
     zc_data_close(c.data);
     return status;
 }

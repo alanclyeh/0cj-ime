@@ -1,6 +1,7 @@
 #include "service.h"
 #include "custom.h"
 #include "data.h"
+#include "table.h"
 #include "user_file.h"
 #include <stdlib.h>
 #include <stdio.h>
@@ -12,6 +13,8 @@ struct zc_service {
     zc_data *data;
     zc_personal *model;
     zc_user_file *user, *vocab;
+    zc_table_file *tables[ZC_KINDS];
+    char *user_path, *data_dir; // 匯入的碼表與個人資料同一個目錄，內建的在資料包，用到才讀
     zc_engine *engine;
     zc_ipc_server *server;
     zc_ipc_options host;
@@ -35,6 +38,9 @@ void zc_service_free(zc_service *s) {
     zc_user_close(s->user);
     zc_personal_free(s->model);
     zc_data_close(s->data);
+    for (size_t i=0; i<ZC_KINDS; ++i) zc_table_free(s->tables[i]);
+    free(s->user_path);
+    free(s->data_dir);
     zc_writer_release(&s->writer);
     free(s);
 }
@@ -89,7 +95,8 @@ static void forgot(void *ctx) {
 
 static bool edited(void *ctx) {
     zc_service *s=ctx;
-    changed(s,false);
+    // 字根自訂詞只改 vocab.json，沒有同步修改注音讀音或學習紀錄。
+    if (!zc_engine_settings(s->engine)->root_words) changed(s,false);
     bool saved=save_vocab(s)==ZC_STORE_OK;
     if (s->host.on_vocab) s->host.on_vocab(s->host.host);
     return saved;
@@ -133,17 +140,17 @@ static void data_info(zc_service *s) {
 
 static const char *boolean(bool value) { return value ? "true" : "false"; }
 
-static bool input_info(zc_service *s, zc_ipc_info *out) {
-    static const char *const layouts[]={"standard","eten","hsu","pinyin","xiaohe","cangjie"};
-    const zc_options *o=zc_engine_settings(s->engine);
-    if ((unsigned)o->layout>ZC_CANGJIE) return false;
-    // 只在倉頡時作用，其他排列不回報，設定程式就不會標示待套用。
-    if (o->layout==ZC_CANGJIE && !zc_ipc_info_set(out,"cangjie_hide_rare",boolean(o->hide_rare))) return false;
+static bool input_info(const zc_options *o, zc_ipc_info *out) {
+    static const char *const layouts[]={"standard","eten","hsu","pinyin","xiaohe"};
+    if ((unsigned)o->layout>ZC_XIAOHE) return false;
     return zc_ipc_info_set(out,"keyboard_layout",layouts[o->layout]) &&
         zc_ipc_info_set(out,"ctrl_punctuation",boolean(o->ctrl_punct)) &&
         zc_ipc_info_set(out,"ctrl_punctuation_keys",ZC_CTRL_PUNCT_KEYS) &&
         zc_ipc_info_set(out,"shift_symbol_halfwidth",boolean(o->shift_symbol_halfwidth)) &&
         zc_ipc_info_set(out,"all_symbols_halfwidth",boolean(o->all_symbols_halfwidth)) &&
+#ifdef ZC_PRODUCT_ZIGEN
+        zc_ipc_info_set(out,"dayi_address",boolean(o->dayi_address)) &&
+#endif
         zc_ipc_info_set(out,"cjk_latin_space",boolean(o->cjk_latin_space)) &&
         zc_ipc_info_set(out,"cjk_digit_space",boolean(o->cjk_digit_space)) &&
         zc_ipc_info_set(out,"caps_lock_request",boolean(o->caps_lock_english)) &&
@@ -151,12 +158,12 @@ static bool input_info(zc_service *s, zc_ipc_info *out) {
         zc_ipc_info_set(out,"english_autocomplete",boolean(o->english_autocomplete)) &&
         zc_ipc_info_set(out,"toneless",boolean(o->toneless)) &&
         zc_ipc_info_set(out,"zhuyin_error_hint",boolean(o->error_hint)) &&
-        zc_ipc_info_set(out,"cangjie_typo_guess",boolean(o->cangjie_guess)) &&
         zc_ipc_info_set(out,"personal_learning",boolean(!o->no_learning)) &&
         zc_ipc_info_set(out,"document_context",boolean(!o->document_context_off)) &&
         zc_ipc_info_set(out,"esc_clear",boolean(!o->esc_keep_composition)) &&
         zc_ipc_info_set(out,"space_selects",boolean(!o->space_inserts_space)) &&
         zc_ipc_info_set(out,"advance_after_select",boolean(o->advance_after_select)) &&
+        zc_ipc_info_set(out,"auto_candidates",boolean(o->auto_candidates)) &&
         zc_ipc_info_set(out,"chinese_completion",boolean(!o->chinese_completion_off)) &&
         zc_ipc_info_set(out,"right_accepts_rewrite",boolean(o->right_accepts_rewrite)) &&
         zc_ipc_info_set(out,"candidate_cursor",o->candidate_before_cursor ? "before" : "after") &&
@@ -177,26 +184,38 @@ static bool info(void *ctx, zc_ipc_info *out) {
     static const char *const space[]={"disabled","fullwidth","space","single"};
     static const char *const letter[]={"inline","commit","lower"};
     const char *pack=zc_data_english_version(s->data);
-    zc_input_style r=zc_engine_settings(s->engine)->style;
+    zc_options o=*zc_engine_settings(s->engine);
+    zc_idle_keys keys=s->keys;
+    zc_input_kind kind=zc_ipc_info_kind(out);
+    if (kind!=ZC_KIND_ZHUYIN) {
+        o.kind=kind;
+        if (s->tables[kind]) {
+            o.table=zc_table_get(s->tables[kind]);
+            o.selection_keys=o.table->select;
+        }
+        zc_root_options(&o);
+        keys=zc_style_keys(&o);
+    }
+    zc_input_style r=o.style;
     if ((unsigned)r.shift_space>ZC_SHIFT_SINGLE || (unsigned)r.shift_letter>ZC_LETTER_LOWER) return false;
     return (!s->host.info || s->host.info(s->host.host,out)) &&
         (!zc_service_settings(s) || zc_settings_info(&s->settings,out)) &&
-        input_info(s,out) &&
+        input_info(&o,out) &&
         zc_ipc_info_set(out,"protocol","0") &&
         zc_ipc_info_set(out,"data_sha256",s->digest) &&
         zc_ipc_info_set(out,"english_words",s->words) &&
         zc_ipc_info_set(out,"english_pack",*pack ? pack : "prototype") &&
         zc_ipc_info_set(out,"document_context_weight",s->weight) &&
-        zc_ipc_info_set(out,"idle_keys",s->keys.idle) &&
-        zc_ipc_info_set(out,"idle_keys_full_width",s->keys.full_width) &&
-        zc_ipc_info_set(out,"tone_mark_keys",s->keys.tone_mark ? "true" : "false") &&
+        zc_ipc_info_set(out,"idle_keys",keys.idle) &&
+        zc_ipc_info_set(out,"idle_keys_full_width",keys.full_width) &&
+        zc_ipc_info_set(out,"tone_mark_keys",keys.tone_mark ? "true" : "false") &&
         zc_ipc_info_set(out,"input_style_shift_space",r.version ? space[r.shift_space] : "") &&
         zc_ipc_info_set(out,"input_style_shift_letter",r.version ? letter[r.shift_letter] : "") &&
         zc_ipc_info_set(out,"input_style_caps_letter",!r.version ? "" : r.caps_lower ? "lower" : "platform") &&
         zc_ipc_info_set(out,"personal_lock",lock) &&
         zc_ipc_info_set(out,"personal_store",s->user ? "loaded" : "newer_format_not_loaded") &&
         zc_ipc_info_set(out,"vocab_state",s->vocab_state) &&
-        zc_ipc_info_set(out,"vocab_keys",s->vocab && zc_writer_writable(s->writer) ? "true" : "false") &&
+        zc_ipc_info_set(out,"vocab_keys",kind==ZC_KIND_ZHUYIN && s->vocab && zc_writer_writable(s->writer) ? "true" : "false") &&
         zc_ipc_info_set(out,"initial_mode",zc_engine_initial_english(s->engine) ? "english" : "zhuyin") &&
         zc_ipc_info_set(out,"output_simplified",zc_engine_output_simplified(s->engine) ? "true" : "false") &&
         zc_ipc_info_set(out,"output_simplified_live",s->host.save_simplified ? "true" : "false");
@@ -240,6 +259,21 @@ void zc_service_trim_idle(zc_service *s) {
 }
 #endif
 
+static const zc_lexicon *root_lexicon(void *ctx, zc_input_kind kind) {
+    zc_service *s=ctx;
+    return kind==ZC_KIND_QUICK ? zc_data_quick(s->data) : zc_data_cangjie(s->data);
+}
+
+// 沒有碼表時每次切過來都再看一次檔案，匯入之後馬上能用。讀進來的用到引擎結束，更換碼表由 0c-update 請引擎交接。
+static const zc_table *table(void *ctx, zc_input_kind kind) {
+    zc_service *s=ctx;
+    static const char *const names[ZC_KINDS]={[ZC_KIND_LINGMI]="lingmi",[ZC_KIND_TABLE]="table",[ZC_KIND_ARRAY]="array",[ZC_KIND_DAYI]="dayi"};
+    if (!s->tables[kind] && kind>=ZC_KIND_ARRAY) s->tables[kind]=zc_table_builtin(s->data_dir,names[kind]);
+    if (!s->tables[kind] && (kind<ZC_KIND_ARRAY || kind==ZC_KIND_DAYI))
+        s->tables[kind]=zc_table_open(s->user_path,names[kind],s->data_dir);
+    return s->tables[kind] ? zc_table_get(s->tables[kind]) : NULL;
+}
+
 zc_service *zc_service_open(zc_service_config cfg, const char **failed) {
     const char *error="engine.lock";
     zc_service *s=calloc(1,sizeof(*s));
@@ -249,6 +283,15 @@ zc_service *zc_service_open(zc_service_config cfg, const char **failed) {
     s->lock=zc_writer_claim(cfg.user_file,cfg.wait_ms,cfg.serving,cfg.ipc.host,&s->writer);
     if (s->lock==ZC_WRITER_YIELD) { error=NULL; goto fail; }
     if (!s->writer) goto fail;
+    error="tables";
+    size_t length=strlen(cfg.user_file)+1;
+    s->user_path=malloc(length);
+    if (!s->user_path) goto fail;
+    memcpy(s->user_path,cfg.user_file,length);
+    length=strlen(cfg.data_dir)+1;
+    s->data_dir=malloc(length);
+    if (!s->data_dir) goto fail;
+    memcpy(s->data_dir,cfg.data_dir,length);
     s->data=zc_data_open(cfg.data_dir,&error);
     if (!s->data) goto fail;
     error="user.json";
@@ -268,10 +311,14 @@ zc_service *zc_service_open(zc_service_config cfg, const char **failed) {
     if (cfg.warning && disabled) cfg.warning(disabled);
     s->keys=zc_style_keys(&cfg.engine.session);
     data_info(s);
+    if (cfg.root_words) cfg.engine.session.root_words=s->model;
     cfg.engine.session.dictionary=zc_data_english(s->data);
     cfg.engine.session.document_weight=zc_data_document_weight(s->data);
     cfg.engine.session.vocab_keys=!disabled;
     if (cfg.models) cfg.models(cfg.ipc.host,zc_data_digest(s->data),zc_service_settings(s),&cfg.engine.session);
+    cfg.engine.root_lexicon=root_lexicon;
+    cfg.engine.table=table;
+    cfg.engine.host=s;
     error="engine";
     s->engine=zc_engine_new(s->model,zc_data_lm(s->data),cfg.engine);
     if (!s->engine) goto fail;

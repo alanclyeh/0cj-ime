@@ -1,4 +1,7 @@
 #include "locate.h"
+#if defined(ZC_FLATPAK) && ZC_FLATPAK
+#include "flatpak_env.h"
+#endif
 
 #include <cstdlib>
 #include <fstream>
@@ -19,33 +22,51 @@ bool executable(const std::string &path) {
 } // namespace
 
 InstallDirs defaultInstallDirs() {
+#if defined(ZC_FLATPAK) && ZC_FLATPAK
+    const auto mode = flatpakEnv().mode;
+    if (mode == FlatpakMode::Extension) { return {"", ZC_FLATPAK_BIN, ZC_SYSTEM_DATADIR}; }
+    if (mode == FlatpakMode::Invalid) { return {}; }
+#endif
     const char *home = std::getenv("HOME");
     return {home ? home : "", ZC_SYSTEM_LIBEXECDIR, ZC_SYSTEM_DATADIR};
 }
 
 ServerCommand locateServer(const InstallDirs &dirs) {
+#if defined(ZC_FLATPAK) && ZC_FLATPAK
+    // 沙盒內只執行擴充套件的啟動腳本，不往家目錄或 PATH 找。
+    const auto mode = flatpakEnv().mode;
+    if (mode == FlatpakMode::Extension) {
+        return {ZC_FLATPAK_BIN "/0c-server", {"-data", ZC_SYSTEM_DATADIR "/data"}};
+    }
+    if (mode == FlatpakMode::Invalid) { return {}; }
+#endif
     if (!dirs.home.empty()) {
-        std::string personal = dirs.home + "/.local/bin/0c-server";
+        std::string personal = dirs.home + "/.local/bin/" ZC_PRODUCT_ID "-server";
         if (executable(personal)) { return {personal, {}}; }
     }
     if (!dirs.libexec.empty()) {
-        std::string system = dirs.libexec + "/0c-server";
+        std::string system = dirs.libexec + "/" ZC_PRODUCT_ID "-server";
         if (executable(system)) { return {system, {"-data", dirs.data + "/data"}}; }
     }
-    return {"0c-server", {}};
+    return {ZC_PRODUCT_ID "-server", {}};
 }
 
 std::string locateUpdater(const InstallDirs &dirs) {
-    const std::string stable = dirs.home + "/.local/share/zuin/bin/0c-update";
-    for (const auto &p : {stable, dirs.home + "/.local/bin/0c-update"}) {
+#if defined(ZC_FLATPAK) && ZC_FLATPAK
+    const auto mode = flatpakEnv().mode;
+    if (mode == FlatpakMode::Extension) { return ZC_FLATPAK_BIN "/0c-update"; }
+    if (mode == FlatpakMode::Invalid) { return {}; }
+#endif
+    const std::string stable = dirs.home + "/" ZC_PRODUCT_LINUX_DATA "/bin/" ZC_PRODUCT_ID "-update";
+    for (const auto &p : {stable, dirs.home + "/.local/bin/" ZC_PRODUCT_ID "-update"}) {
         if (!dirs.home.empty() && executable(p)) { return p; }
     }
-    if (!dirs.libexec.empty() && executable(dirs.libexec + "/0c-update")) { return dirs.libexec + "/0c-update"; }
+    if (!dirs.libexec.empty() && executable(dirs.libexec + "/" ZC_PRODUCT_ID "-update")) { return dirs.libexec + "/" ZC_PRODUCT_ID "-update"; }
     return stable;
 }
 
 bool packageManaged(const InstallDirs &dirs) {
-    if (dirs.libexec.empty() || locateUpdater(dirs) != dirs.libexec + "/0c-update") { return false; }
+    if (dirs.libexec.empty() || locateUpdater(dirs) != dirs.libexec + "/" ZC_PRODUCT_ID "-update") { return false; }
     std::ifstream in(dirs.data + "/distribution.json");
     if (!in) { return false; }
     std::stringstream text;

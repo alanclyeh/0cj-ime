@@ -21,42 +21,67 @@ class IMKInputController: NSObject {
     func handle(_ event: NSEvent!, client sender: Any!) -> Bool { false }
     func menu() -> NSMenu! { nil }
     func activateServer(_ sender: Any!) {}
+    func setValue(_ value: Any!, forTag tag: Int, client sender: Any!) {}
     func deactivateServer(_ sender: Any!) {}
     func commitComposition(_ sender: Any!) {}
     func hidePalettes() {}
     func inputControllerWillClose() {}
 }
+/// 蓋過 Carbon 的同名函式：控制器測試不看這台電腦當下的安全輸入狀態，由測試自己開關。
+func IsSecureEventInputEnabled() -> Bool { ControllerTestHost.secureInput }
+// #477：測試不連系統 HID，也不改這台電腦的 Caps Lock。
+enum SystemCapsLock {
+    static var isOn = false
+    static var deny = false
+    static var attempts = 0
+    static func turnOff() -> Bool {
+        attempts += 1
+        guard !deny else { return false }
+        isOn = false
+        return true
+    }
+}
 final class CandidatePanel {
     static var hints: [String] = []
+    /// 游標旁還沒收掉的提示。
+    static var hintShown: String?
+    private var hinting = false
     var choose: ((Int) -> Void)?
     var level = NSWindow.Level.popUpMenu
-    /// 畫面上的 Tab 補全提示（倉頡聯想）；收起面板就沒有。
-    static var suggestion: String?
-    func orderOut(_ sender: Any?) { Self.suggestion = nil }
+    /// 目前畫著的快照；收起時是 nil。
+    static var shown: Snapshot?
+    /// 最近一次畫出的面板：測試用它的 choose 當作滑鼠點選。
+    static weak var current: CandidatePanel?
+    func orderOut(_ sender: Any?) {
+        Self.shown = nil
+        if hinting { hinting = false; Self.hintShown = nil }
+    }
     static var compositions: [String] = []
     /// 每次畫出的候選頁與反白（#283）：看方向鍵有沒有真的進到候選窗。
     static var candidates: [(page: Int, highlight: Int)] = []
-    /// 最近一次畫出的候選（倉頡）：看打的碼有沒有列出要的字。
-    static var items: [Snapshot.Candidate] = []
-    /// 最近一次畫出的提示（萬用字元選字後的「我：竹手戈 hqi」）。
-    static var notices: [String] = []
     func show(_ snapshot: Snapshot, at: NSRect, composition: Bool = false) {
-        Self.items = snapshot.candidates?.items ?? []
-        Self.suggestion = snapshot.suggestion.flatMap { $0.isEmpty ? nil : $0 }
-        Self.notices = snapshot.visibleNotices
+        Self.shown = snapshot
+        Self.current = self
         if composition { Self.compositions.append(snapshot.text) }
         if let list = snapshot.candidates { Self.candidates.append((list.page, list.highlight)) }
     }
-    func showHint(_ text: String, at: NSRect, for duration: TimeInterval = 1) { Self.hints.append(text) }
+    func showHint(_ text: String, at: NSRect, for duration: TimeInterval = 1) {
+        Self.hints.append(text)
+        Self.hintShown = text
+        hinting = true
+    }
 }
 final class RetireMonitor { static let shared = RetireMonitor(); func noteKey() {} }
 final class ShellStats {
     static let shared = ShellStats()
     var floating: [(String?, Bool)] = []
-    func noteKey() {}
+    var secureNotices = 0
+    var keys = 0
+    func noteKey() { keys += 1 }
     func noteActivate() {}
     func noteDeactivate() {}
     func noteFloating(bundle: String?, field: Bool) { floating.append((bundle, field)) }
+    func noteSecureInputNotice() { secureNotices += 1 }
     func mark() -> TimeInterval { 0 }
     func noteStall(_ source: String, since: TimeInterval) {}
 }
@@ -84,23 +109,9 @@ final class UpdateAgentMonitor {
     func refreshStatus(minimumInterval: TimeInterval) {}
     static func openSettings() {}
 }
-/// 測試的 Shift 是合成事件，不能讀這台 Mac 真正的鍵盤：前 2 秒內有人按過修飾鍵時，兩次單按會被算成同一個時間，
-/// 第二次當成 Chromium 重複送的按下而不切換。這裡固定成沒有人碰鍵盤，單按的時間就照事件自己的時間算。
-enum IdleKeyboard {
-    static func flagsState(_: CGEventSourceStateID) -> CGEventFlags { [] }
-    /// 實體鍵盤單按時，處理按下事件的當下 Shift 還按著。
-    static var shiftHeld = false
-    static func keyState(_: CGEventSourceStateID, key: CGKeyCode) -> Bool { shiftHeld && (key == 56 || key == 60) }
-    static func secondsSinceLastEventType(_: CGEventSourceStateID, eventType: CGEventType) -> CFTimeInterval { .infinity }
-}
-/// 無頭測試收不到全域滑鼠事件：只數還掛著的監看，點擊由測試直接呼叫控制器的 hintClicked。
-enum TestMouseMonitor {
-    static var live = 0
-    static func add(matching: NSEvent.EventTypeMask, handler: @escaping (NSEvent) -> Void) -> Any? { live += 1; return NSObject() }
-    static func remove(_ monitor: Any) { live -= 1 }
-}
 enum ControllerTestHost {
     static var socketPath = CommandLine.arguments[1]
+    static var secureInput = false
     static func session(inputAllowed: @escaping () -> Bool) -> EngineSession {
         EngineSession(connection: EngineConnection(path: socketPath), inputAllowed: inputAllowed)
     }
@@ -108,10 +119,14 @@ enum ControllerTestHost {
 final class TextClient: IMKTextInput {
     var marked = ""
     var inserted: [String] = []
+    var onNextMarked: (() -> Void)?
     var markedLength: Int { marked.utf16.count }
     var insertedLength: Int { inserted.reduce(0) { $0 + $1.utf16.count } }
-    func bundleIdentifier() -> String! { "test.controller" }
-    func overrideKeyboard(withKeyboardNamed: String!) {}
+    func bundleIdentifier() -> String! { bundle }
+    /// 外殼要求固定的鍵盤排列。
+    var layouts: [String] = []
+    var bundle: String? = "test.controller"
+    func overrideKeyboard(withKeyboardNamed: String!) { layouts.append(withKeyboardNamed) }
     func insertText(_ text: Any!, replacementRange: NSRange) {
         inserted.append((text as? String) ?? (text as? NSAttributedString)?.string ?? "")
         marked = ""
@@ -124,5 +139,8 @@ final class TextClient: IMKTextInput {
     func windowLevel() -> Int32 { 0 }
     func setMarkedText(_ text: Any!, selectionRange: NSRange, replacementRange: NSRange) {
         marked = (text as? NSAttributedString)?.string ?? ""
+        let callback = onNextMarked
+        onNextMarked = nil
+        callback?()
     }
 }

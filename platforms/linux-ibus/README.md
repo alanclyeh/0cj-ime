@@ -6,6 +6,8 @@ Linux 完整套件內附 `bin/0c-ibus`（靜態連結），安裝到 `~/.local/b
 
 ## 行為
 
+「切回注音時關閉 Caps Lock」（#477）預設關閉。開啟後，僅在本機 X11 的目前欄位觀察到大寫鎖定、使用者單按切換鍵或點選中英選單從英文切回注音時，呼叫 `0c-server --x11-caps-off`。這個入口只處理 XKB，最多等待 150 毫秒。IBus 的 `Enable` 和 `FocusIn` 無法區分主動改選輸入來源與換欄位，因此不在這些事件解除鎖定。Wayland 與 Xwayland 不支援。
+
 與 Fcitx5 外殼（`platforms/linux-fcitx5/src/engine.cpp`）相同的部分：
 
 - 按鍵對應：帶 Ctrl／Alt／Super 的組合鍵交還應用程式，組字中先送出組字再交還（單按修飾鍵本身不送出，#106）；例外是注音模式的 Ctrl＋標點（#168）：只按著 Ctrl（可加 Shift）的 , . ' ; ? ! 在引擎回報 `ctrl_punctuation=true`（設定「Ctrl＋標點打全形」，預設開）時送 `Ctrl+,` 等鍵名，核心打全形的 ，。、；？！ 插進組字區，引擎沒處理就照一般組合鍵。注音模式不理 Caps Lock（#168，同 ibus-chewing 的 self_key_sym_fix）：字母依 Shift 換回不受 Caps Lock 影響的大小寫，英文模式照 Caps Lock 打大寫；設定「Caps Lock 開著時直接打英文」（`caps-lock-english`，預設關閉，#173）開啟時，Caps Lock 是暫時的英文模式：每個按鍵依事件帶的鎖定狀態（Caps Lock 鍵本身帶的是按下前的狀態，反過來算；不讀 LED，Wayland 讀不到）跟快照的 `caps_lock` 比較，不同才送 `caps_lock` 請求，核心開啟時先送出組字、切到英文，關閉時回到原本的模式，注／英指示跟著快照；猜錯時下一個按鍵改正。外殼只在 open 回覆 `caps_lock_english=true` 時送；Caps Lock 鍵本身不為此啟動 0c-server，並以 health 再確認一次（設定剛打開、引擎重啟後 open 的快取是舊的，否則第一個字母會照注音打），`caps_lock` 不寫進重播紀錄。可見 ASCII 與具名鍵交給核心。Home／End（含數字鍵盤）、PageUp／PageDown、↑ 與 Shift+Tab（含 ISO_Left_Tab，送 `BackTab`）都交給核心：組字中 Home／End 移到組字區頭尾，其他吃掉不動作，沒在組字時交還應用程式（#106）。Ctrl＋Home／End 與 Ctrl＋Shift+Tab 在送出組字後、放行前同步英文 token 邊界。
@@ -73,11 +75,32 @@ Chromium（snap，原生 Wayland 加 `--enable-wayland-ime`）與 VS Code .deb�
 
 ```sh
 go test ./cmd/0c-ibus
+# XKB 操作需 libxcb-xkb.so.1，這項測試另需 Xvfb、xauth、xdotool 和 xset。
+make native-server
+sh platforms/linux-ibus/test/caps_lock_test.sh build/native/0c-server
 ```
 
 單元測試用真的 `ipc.Server` 加玩具詞庫，檢查序列化格式（`(sa{sv}sv)` 等簽章）、按鍵對應（含 #123 的新鍵名與 vocab_keys 開關）、組字樣式與只改樣式時的重畫、通知優先於候選標題、呼叫順序、提交前先清組字、失焦不重複提交、候選與滑鼠選字、右 Shift、中英切換鍵四種值與 0.3 秒單按門檻（`toggle_key_test.go`）、聚焦回到注音與共用中英模式、重連重播、密碼欄位、依前文選字與輸入來源清單編輯、更新交接入口；更新器與安裝器另有 IBus 測試（`cmd/0c-update/ibus_setup_linux_test.go`、`scripts/test_release.py`）。
 
 排錯時以 `systemctl --user set-environment ZC_IBUS_DEBUG=1` 後重新啟動 IBus，engine 把收到的方法名稱與欄位類型（不含按鍵與文字）寫到 `$XDG_RUNTIME_DIR/0c/ibus-debug.log`；ibus-daemon 把元件的 stderr 接到 /dev/null。
+
+### 靈犀字根
+
+`go build -tags zigen -o 0c-zigen-ibus ./cmd/0c-ibus` 建出靈犀字根的外殼，元件是 `org.biggo.zigen.IBus`，engine 是 `0c-cangjie`、`0c-quick`、`0c-array`、`0c-dayi`、`0c-lingmi` 與 `0c-table`，名稱同 Fcitx5 的登記檔。引擎不支援或資料包缺少詞庫時，按鍵原樣交給應用程式，頂列顯示「！」、選單寫「倉頡無法使用」，不會改用注音代打；引擎換好後下一個按鍵就恢復。靈米與自訂碼表還沒有碼表時按鍵同樣放行，選單寫要到「靈犀字根設定」匯入，每次切過來也在輸入框旁說明一次。這兩種的 `rank` 是 0：IBus 自己的面板第一次啟動時，會把符合語言、`rank` 大於 0 的 engine 都加進清單。
+
+設定程式用 `0c-zigen-ibus sources`、`add-source <engine>` 與 `remove-source <engine>` 查詢、加入與移除。GNOME 與 Cinnamon 改桌面的輸入來源；其他桌面看 IBus 自己的清單（`preload-engines`），加入時請使用者到「IBus 偏好設定」加，移除則直接改。只剩一種時換成鍵盤，不留空清單。
+
+和 Fcitx5 的差別只有一項：倉頡碼還沒選字就換輸入法或切換視窗時，碼會清掉、不送出字。IBus 在這時只能把組字區原樣送出或清掉，而組字區是碼（竹手戈）；未打完的注音也是這樣處理（#322）。速成的組字區已經是字，照常送出。
+
+`test/zigen_test.sh` 在私有的 ibus-daemon 裡登錄兩套外殼，用按鍵走整套規則，規則清單和 Fcitx5 共用。不要在日常桌面的 session bus 上執行：
+
+```sh
+go run scripts/native_toy.go <資料目錄>
+docker run --rm -v "$PWD":/w:ro … <有 ibus 與 python3-gi 的映像> dbus-run-session -- \
+  sh /w/platforms/linux-ibus/test/zigen_test.sh <0c-ibus> <0c-server> <0c-zigen-ibus> <0c-zigen-server> <資料目錄>
+```
+
+最後加上 `unavailable`、並從資料目錄拿掉 `zigen/`，測缺少詞庫的情形。
 
 ## 安裝、更新與移除
 

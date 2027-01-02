@@ -18,8 +18,12 @@ struct zc_engine {
     size_t history_size;
     uint64_t undo_serial;
     zc_annotator *annotator;
+    zc_charfreq *chars[ZC_KINDS]; // 建表要走訪整個詞庫，同種類的輸入框共用一份
     zc_decoder *ranker;
-    zc_personal *model;
+    zc_personal *model, *roots[ZC_KINDS]; // 各碼表獨立解碼，字根補全的詞面統計另存於 model
+    const zc_lexicon *(*root_lexicon)(void *host, zc_input_kind kind);
+    const zc_table *(*table)(void *host, zc_input_kind kind);
+    void *host;
     const zc_lm *lm;
     zc_options options;
     char keys[11];
@@ -38,6 +42,9 @@ zc_engine *zc_engine_new(zc_personal *model, const zc_lm *lm, zc_engine_options 
     const char *keys=options.session.selection_keys;
     if (keys && strlen(keys)<sizeof(e->keys)) strcpy(e->keys,keys);
     e->options.selection_keys=e->keys;
+    e->root_lexicon=options.root_lexicon;
+    e->table=options.table;
+    e->host=options.host;
     e->shared=options.shared_mode;
     e->initial_english=options.start_english;
     return e;
@@ -66,6 +73,10 @@ void zc_engine_free(zc_engine *e) {
         e->boxes=b->next;
         release_box(b);
     }
+    for (size_t i=0; i<ZC_KINDS; ++i) {
+        zc_charfreq_free(e->chars[i]);
+        zc_personal_free(e->roots[i]);
+    }
     free(e);
 }
 
@@ -76,11 +87,35 @@ static bool set_mode(zc_session *s, bool english, zc_snapshot *out) {
     return zc_handle(s,(zc_request){.action=ZC_MODE,.on=english},out);
 }
 
-uint64_t zc_engine_open(zc_engine *e) {
-    if (e->last==UINT64_MAX) return 0;
+static zc_personal *model_for(zc_engine *e, zc_input_kind kind, const zc_table *table) {
+    if (kind==ZC_KIND_ZHUYIN) return e->model;
+    if (!e->roots[kind]) {
+        const zc_lexicon *lex=table ? table->lex : e->root_lexicon ? e->root_lexicon(e->host,kind) : NULL;
+        if (lex) e->roots[kind]=zc_root_personal(lex);
+    }
+    return e->roots[kind];
+}
+
+uint64_t zc_engine_open(zc_engine *e, zc_input_kind kind) {
+    if (e->last==UINT64_MAX || (unsigned)kind>=ZC_KINDS) return 0;
+    const zc_table *table=NULL;
+    if (kind>=ZC_KIND_LINGMI && (!e->table || !(table=e->table(e->host,kind)))) return 0;
+    zc_personal *model=model_for(e,kind,table);
+    if (!model) return 0;
+    zc_options options=e->options;
+    options.kind=kind;
+    options.table=table;
+    if (table && e->root_lexicon) options.char_frequency=e->root_lexicon(e->host,ZC_KIND_CANGJIE);
+    if (kind!=ZC_KIND_ZHUYIN) zc_root_options(&options);
+    if (!options.chars && zc_needs_charfreq(&options)) {
+        zc_charfreq **chars=e->chars+kind;
+        if (!*chars) *chars=zc_charfreq_new(model->lex,e->lm);
+        if (!*chars) return 0;
+        options.chars=*chars;
+    }
     input_box *b=calloc(1,sizeof(*b));
     if (!b) return 0;
-    b->session=zc_session_new(e->model,e->lm,e->options);
+    b->session=zc_session_new(model,e->lm,options);
     zc_snapshot initial;
     if (!b->session || (e->initial_english && !set_mode(b->session,true,&initial))) {
         release_box(b);
@@ -91,6 +126,12 @@ uint64_t zc_engine_open(zc_engine *e) {
     b->next=e->boxes;
     e->boxes=b;
     return b->id;
+}
+
+zc_input_kind zc_engine_kind(const zc_engine *e, uint64_t id) {
+    const input_box *b=e->boxes;
+    while (b && b->id!=id) b=b->next;
+    return b ? b->session->opt.kind : ZC_KIND_ZHUYIN;
 }
 
 bool zc_engine_close(zc_engine *e, uint64_t id) {
@@ -120,7 +161,10 @@ const zc_custom *zc_engine_custom(const zc_engine *e) {
 zc_custom_result zc_engine_edit_custom(zc_engine *e, zc_custom_request request) {
     if (!request.source || !*request.source) request.source="manual";
     request.time=e->model->wall_time;
-    return zc_personal_edit_custom(e->model,&request);
+    zc_custom_result result=zc_personal_edit_custom(e->model,&request);
+    if (result.changed) for (input_box *b=e->boxes; b; b=b->next)
+        if (b->session->root_hint) b->session->root_hint_stale=true;
+    return result;
 }
 
 bool zc_engine_annotate(zc_engine *e, const char *word, zc_annotation *out) {
@@ -168,10 +212,6 @@ bool zc_engine_learning(zc_engine *e, zc_learning_op op, const char *const *word
     return true;
 }
 
-bool zc_engine_cangjie_forget(zc_engine *e, const char *const *words, size_t count, bool *changed) {
-    return zc_cangjie_forget(e->model,words,count,changed);
-}
-
 bool zc_engine_learning_undo(zc_engine *e, uint64_t id) {
     zc_engine_expire_learning(e);
     for (size_t i=0; i<e->history_size; ++i) {
@@ -193,6 +233,7 @@ void zc_engine_reset_personal(zc_engine *e) {
         zc_undo_free(s->undo);
         s->undo=NULL;
         s->learning_cleared=zc_session_composing(s);
+        if (s->root_hint) s->root_hint_stale=true;
     }
 }
 

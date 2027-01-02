@@ -21,7 +21,7 @@ const (
 	Close      = "close"      // 關閉候選，保留組字
 	Accept     = "accept"     // 接受 Tab 補全
 	Complete   = "complete"   // Word：接受補全（觸控：候選列上的補全詞）；未打完的注音先不打聲調就完成，補全仍是 Word 才接受
-	Commit     = "commit"     // 外殼替使用者結束組字（失焦、換輸入法等）：送出已組好的字，未打完的注音不送（#322）；帶 Word（觸控）時送出外殼畫面上的這句，解出來不同時照這串字重新斷詞，對不齊就不送（Handled false）
+	Commit     = "commit"     // 外殼替使用者結束組字（失焦、換輸入法等）：送出已組好的字，未打完的注音不送（#322）；帶 Word（觸控）時送出外殼畫面上的這句，解出來不同時照這串字重新斷詞，對不齊就不送（Handled false）；這句是使用者選的（例如選回被模型換掉的原句）時 On 為 true，當成手選學起來
 	Cancel     = "cancel"     // 放棄組字，不學習
 	Forget     = "forget"     // Word：撤銷與該詞有關的學習
 	Fix        = "fix"        // To、Length、Word：把從 To 起 Length 個音節直接固定成 Word，不必先開候選（觸控從句首清單點詞）
@@ -134,19 +134,16 @@ func KeypadChar(k string) (rune, bool) {
 type Request struct {
 	ContextEnabled bool   `json:"context_enabled,omitempty"` // 外殼具備文件位置確認能力
 	ContextID      uint64 `json:"context_id,omitempty"`
-	// ShowHint（只用於 context 且 On）：外殼會把這次回應的 suggestion 顯示出來。倉頡聯想只在這時提示，
-	// 免得沒畫提示的外殼讓 Tab 送出使用者看不到的字。舊外殼不送。
-	ShowHint bool   `json:"show_hint,omitempty"`
-	Type     string `json:"type"`
-	Key      string `json:"key,omitempty"`
-	Symbol   string `json:"symbol,omitempty"`
-	Index    int    `json:"index,omitempty"`
-	Length   int    `json:"length,omitempty"`
-	To       int    `json:"to,omitempty"`
-	Word     string `json:"word,omitempty"`
-	On       bool   `json:"on,omitempty"`
-	Private  bool   `json:"private,omitempty"` // 平台標示密碼／敏感欄位；本次組字不學習
-	Columns  int    `json:"columns,omitempty"`
+	Type           string `json:"type"`
+	Key            string `json:"key,omitempty"`
+	Symbol         string `json:"symbol,omitempty"`
+	Index          int    `json:"index,omitempty"`
+	Length         int    `json:"length,omitempty"`
+	To             int    `json:"to,omitempty"`
+	Word           string `json:"word,omitempty"`
+	On             bool   `json:"on,omitempty"`
+	Private        bool   `json:"private,omitempty"` // 平台標示密碼／敏感欄位；本次組字不學習
+	Columns        int    `json:"columns,omitempty"`
 	// Restore 只用於 Toggle：外殼確認上一次切換之後沒有任何按鍵或其他操作（防誤觸的立即切回），
 	// 核心才把上次切到英文時清掉的未打完注音放回。舊外殼不送，切回時不還原。
 	Restore bool `json:"restore,omitempty"`
@@ -167,20 +164,7 @@ type Request struct {
 	// 記成選字模型的一個位元（見 rerank.Request.DigitBefore），不記數字本身。外殼看不到英數模式的按鍵時才需要送
 	// （Windows TSF 在開始組字的第一個按鍵讀）；其他外殼的英數按鍵都經過核心，由核心自己記。
 	DigitBefore *bool `json:"digit_before,omitempty"`
-	// LeftClass（倉頡聯想 6/7）：游標（無選取）前一個字的類別，給「自動加空格」跨越中英切換用；只送類別，不送字。
-	// 值是 LeftHan、LeftLatin、LeftDigit、LeftOther。外殼沒讀或讀不到時不帶（不認得的值同不帶），這時不補。
-	// 核心只在沒有組字時看，沿用到這段組字送出。帶了它的按鍵，核心可能改成吃掉並送出「空格＋那個字」。
-	// 何時送見 core/cangjie/association.md「自動加空格」。
-	LeftClass string `json:"left_class,omitempty"`
 }
-
-// Request.LeftClass 的值。
-const (
-	LeftHan   = "han"   // 漢字
-	LeftLatin = "latin" // 半形英文字母
-	LeftDigit = "digit" // 半形數字，或緊跟在半形數字後的半形 %
-	LeftOther = "other" // 其他：空白、換行、標點、全形英數、文件開頭……
-)
 
 // NearKey 是一次點按的鄰鍵假設。
 type NearKey struct {
@@ -249,7 +233,7 @@ type CandidateList struct {
 	Pages  int             `json:"pages"`
 	Start  int             `json:"start"`  // 候選對應的組字起點
 	Length int             `json:"length"` // 替換格數；0 表示插入符號或選取未完成注音
-	// Highlight 是反白的候選在 Items 裡的索引；上下鍵移動、Enter 選取。外殼只照著畫。
+	// Highlight 是反白的候選在 Items 裡的索引；上下鍵移動、Enter 選取。外殼只照著畫，-1 是沒有反白（Preview、AutoListed）。
 	Highlight int    `json:"highlight"`
 	Columns   int    `json:"columns,omitempty"` // 0/1: legacy vertical; 2..5: row-major grid; >5 (the page size, 8/9/10): one horizontal page.
 	Kind      string `json:"kind,omitempty"`    // emoji / kaomoji; absent for ordinary candidates.
@@ -257,6 +241,11 @@ type CandidateList struct {
 	// StepKeys：這是改字的候選，小寫 j／k 把要修改的字換到前一個／後一個字（#193）。外殼據此顯示「J K 換字」；
 	// 舊核心沒有這個欄位，也沒有 j／k 換字。
 	StepKeys bool `json:"step_keys,omitempty"`
+	// Preview：組字時自動顯示候選（#156），Shift＋數字選字、Esc 收起、↓ 進入一般選字，數字仍可打注音。
+	Preview bool `json:"preview,omitempty"`
+	// AutoListed：速成打完一個字就列出的候選，還沒在選字：反白的是組字區裡的那個字（不在這一頁就是 -1），空白鍵翻頁，
+	// 方向鍵照舊移動游標。外殼據此寫「空白鍵翻頁」。
+	AutoListed bool `json:"auto_listed,omitempty"`
 }
 
 // SuggestionEdit 描述按 Tab 後替換的組字範圍，位置單位是顯示字元（rune）。
@@ -292,9 +281,10 @@ type Snapshot struct {
 	Cursor              CursorPos       `json:"cursor"`               //
 	Suggestion          string          `json:"suggestion,omitempty"` // 一般為補全後半；有 SuggestionEdit 時為替換提示
 	SuggestionEdit      *SuggestionEdit `json:"suggestion_edit,omitempty"`
-	Candidates          *CandidateList  `json:"candidates,omitempty"` //
-	Notices             []string        `json:"notices,omitempty"`    //
-	Mode                string          `json:"mode"`                 // zhuyin 或 english
+	SuggestionKey       string          `json:"suggestion_key,omitempty"` // 接受提示的按鍵：空字串是 Tab；輸入習慣把 Tab 用在斷詞或換字時是 KeyRight
+	Candidates          *CandidateList  `json:"candidates,omitempty"`     //
+	Notices             []string        `json:"notices,omitempty"`        //
+	Mode                string          `json:"mode"`                     // zhuyin 或 english
 	// CapsLock（#173）：核心記得的 Caps Lock 狀態（最近一次 caps_lock 請求；切換模式的 mode 請求會清掉）。
 	// 外殼看到按鍵的鎖定狀態跟它不同時才送 caps_lock，換欄位、重開 session 後自然重新同步。
 	CapsLock bool `json:"caps_lock,omitempty"`

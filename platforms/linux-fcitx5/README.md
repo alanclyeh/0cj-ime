@@ -59,6 +59,8 @@ gdbus call --session --dest org.fcitx.Fcitx5 --object-path /controller --method 
 
 ## 按鍵
 
+「切回注音時關閉 Caps Lock」（#477）預設關閉。開啟後，在本機 X11 單按切換鍵從英文切回注音，或用 Fcitx5 快捷鍵從其他輸入法切到靈犀且目標是注音時，外殼透過 `libxcb-xkb.so.1` 解除大寫鎖定並回讀。切換焦點、重連與事件原因為 `Other` 時會保留鎖定，因為 Fcitx5 用同一個原因表示選單指定輸入法和跨欄位同步。Wayland、Xwayland 或無法讀取 XKB 時也保留原狀。
+
 按鍵的意義全部由核心決定，外殼只轉送按鍵、照快照畫（含候選窗的反白位置）。帶 Ctrl／Alt／Super 的組合鍵交還應用程式；組字中先送出組字再交還，Ctrl+Enter、Ctrl+V 才會在組字之後執行（單按修飾鍵本身不送出，#106）。例外是注音模式的 Ctrl＋標點（#168）：只按著 Ctrl（可加 Shift）的 , . ' ; ? ! 在引擎回報 `ctrl_punctuation=true`（設定「Ctrl＋標點打全形」，預設開）時送 `Ctrl+,` 等鍵名，核心打全形的 ，。、；？！ 插進組字區；引擎沒處理就照一般組合鍵。Ctrl+; 是 Fcitx5 剪貼簿外掛的預設熱鍵；剪貼簿在輸入法之後（`PostInputMethod`）才看按鍵，外殼吃掉就叫不出剪貼簿，所以剪貼簿外掛載入時外殼照舊放行 Ctrl+;，不打；（沒載入剪貼簿時才打；）。外殼不去改使用者的 Fcitx5 設定。注音模式不理 Caps Lock（#168）：字母照 `rawKey` 的 Shift 換回不受 Caps Lock 影響的大小寫，照打注音，Shift＋字母仍是大寫；英文模式照 Caps Lock 打大寫。設定「Caps Lock 開著時直接打英文」（`caps-lock-english`，預設關閉，#173）開啟時，Caps Lock 是暫時的英文模式：每個按鍵依 `rawKey` 帶的鎖定狀態（Caps Lock 鍵本身帶的是按下前的狀態，反過來算；不讀 LED，Wayland 讀不到）跟快照的 `caps_lock` 比較，不同才送 `caps_lock` 請求，核心開啟時先送出組字、切到英文，關閉時回到原本的模式，注／英圖示跟著快照，Caps Lock 鍵切換時也跳出輸入法資訊提示；猜錯時下一個按鍵改正。外殼只在 open 回覆 `caps_lock_english=true` 時送；Caps Lock 鍵本身不為此啟動 0c-server，並以 health 再確認一次（設定剛打開、引擎重啟後 open 的快取是舊的，否則第一個字母會照注音打），`caps_lock` 不寫進重播紀錄。
 
 | 情境 | 按鍵 | 作用 |
@@ -67,7 +69,7 @@ gdbus call --session --dest org.fcitx.Fcitx5 --object-path /controller --method 
 | | ↓ 或空白（沒有未完成的符號時） | 在游標位置開候選，由最長的詞開始；設定「空白鍵選字」關閉或開了中英混打時，空白改在游標處輸入空格，只用 ↓ 開候選 |
 | | ← → | 移動游標 |
 | | Home／End | 移到組字區最前／最後；注音打到一半時同 ← → 不移動。沒在組字時照常交給應用程式 |
-| | Tab | 接受提示列的補全（「⇥ 豆腐」）；沒有一般建議時可要求「小龍 → 小籠包」同音預覽，再 Tab 接受；沒有合格補全時吃掉不動作 |
+| | Tab | 接受提示列的補全（「[Tab] 豆腐」）；沒有一般建議時可要求「小龍 → 小籠包」同音預覽，再 Tab 接受；沒有合格補全時吃掉不動作。輸入習慣選新酷音、小麥注音時 Tab 另有用途，提示列標「[→]」，改按 → 接受 |
 | | ↑、PageUp／PageDown、Shift+Tab | 吃掉不動作，組字留著、應用程式游標不動（以上各鍵沒在組字時照常交給應用程式） |
 | 同音替換預覽中 | Enter／Esc | Enter 提交目前組字、不接受預覽；Esc 關閉預覽、保留組字 |
 | | Enter／Esc／Backspace | 提交／放棄組字／刪除 |
@@ -95,7 +97,7 @@ gdbus call --session --dest org.fcitx.Fcitx5 --object-path /controller --method 
 
 ## 目前的限制
 
-- 排列由核心決定（標準、倚天 41 鍵、許氏、漢語拼音、小鶴雙拼或倉頡三代，`keyboard-layout`，#83、#183、#324）；外殼把所有可見按鍵交給核心，不另外判斷注音鍵。左 Shift 依 Fcitx5 設定切換輸入來源；中英切換鍵依設定交給引擎。重新啟用 Zuin 會恢復注音；服務重連時，有未提交組字則還原當時的中英模式，無組字則恢復注音。Shift＋標點仍輸入全形標點。
+- 排列由核心決定（標準、倚天 41 鍵、許氏或漢語拼音，`keyboard-layout`，#83、#183、#324）；外殼把所有可見按鍵交給核心，不另外判斷注音鍵。左 Shift 依 Fcitx5 設定切換輸入來源；中英切換鍵依設定交給引擎。重新啟用 Zuin 會恢復注音；服務重連時，有未提交組字則還原當時的中英模式，無組字則恢復注音。Shift＋標點仍輸入全形標點。
 - 「中英切換鍵」（`0c-update set toggle-key right|both|left|none -apply`，預設 `right`，#117；取代舊的 `left-shift`，舊設定 `left-shift on` 讀成 `both`）：外殼每次確定是單按 Shift 的放開時向引擎查詢 health 的 `right_shift`、`shift_tap_ms`（左 Shift 在按下時查 `left_shift`），設定套用後下一次按 Shift 就生效；舊引擎沒有 `right_shift` 時右 Shift 照舊切換，沒有 `shift_tap_ms` 時門檻 300 ms。按下到放開超過門檻（預設 0.3 秒）不算切換，按著 Shift 猶豫後放開不會誤切；中間按了別的鍵也不算。右 Shift 不在切換鍵裡時（`left`、`none`）按下與放開都交給應用程式。
 - 左 Shift：Fcitx5 預設把左 Shift 設為「暫時切換輸入法」（全域選項 `AltTriggerKeys`），框架會在輸入法之前攔下。切換鍵含左 Shift（`both`、`left`）時，目前輸入法是靈犀就由外殼在更早的階段接手左 Shift：單按切換注／英（與右 Shift 相同：保留已組好的字、清掉未打完的注音），Shift＋字母仍是大寫，Fcitx5 的暫時切換在靈犀裡不再生效；切到其他輸入法時左 Shift 照 Fcitx5 設定。不含左 Shift 時外殼完全不處理左 Shift。
 - 「切換視窗後的中英模式」（`0c-update set mode-memory native|shared -apply`，#115）：`native`（Linux 預設）時換輸入框或視窗回到開始時的模式（「開始時的中英模式」`start-mode`，預設注音，#160；Fcitx5 每次聚焦都會呼叫 activate，外殼的模式跟 open 回覆的 `start_mode` 不同時送「設定模式」，舊引擎沒有回報時當成注音）；新的 session 由核心從開始時的模式起，引擎已連上時新的輸入框一聚焦注／英指示就對；`shared` 時所有輸入框共用中英模式，在 A 切到英文、換到 B 也是英文。共用模式由核心處理：外殼聚焦時一律送「設成中文」，核心改成回到共用的模式，注／英指示一換過去就是共用的模式（只用現有連線，聚焦不為此啟動 `0c-server`）。用左 Shift 切到系統英文鍵盤是 Fcitx5 的狀態，換視窗時依 Fcitx5 的「共享輸入法狀態」，不受這個設定影響。GNOME Wayland 上 GTK4 程式都經 GNOME Shell 走 Fcitx5 的 IBus 前端、共用一個輸入框，換視窗是同一個輸入框的失焦／聚焦。
@@ -107,6 +109,22 @@ gdbus call --session --dest org.fcitx.Fcitx5 --object-path /controller --method 
 - Tab 補全顯示在提示列，不放進應用程式的組字區。應用程式不顯示組字、組字改畫在面板上時，提示列（含通知、候選標題與頁碼）移到組字下面另起一列，不與組字擠在同一列（#136）。一般建議接在目前字形後；同音替換由使用者按 Tab 要求，明示「小龍 → 小籠包」，再次 Tab 才接受，不跨手選鎖定。見 上下文候選與同音補全。個人補全依選字行為、上下文、近期與跨日使用證據調整，沒有固定「打滿幾次」門檻；較久沒用的偏好會逐漸衰減，詞條仍保留。見 個人詞彙設計。
 
 開發版的 `make install` 和 `make upgrade` 把 `cmd/0c-update` 另建為 `~/.local/bin/0c-vocab-api`，開啟本機詞庫 API 時才由引擎啟動。這樣開發版不會覆寫正式套件的更新工具。完整套件和系統安裝直接使用引擎旁的 `0c-update`。
+
+## Flatpak 版 Fcitx5 的擴充套件
+
+[社群維護的靈犀注音擴充套件](https://github.com/bruce30262/0c-ime-flatpak)提供安裝與更新說明。官網的一行安裝仍適用於原生 Fcitx5。擴充套件由社群自行建置、測試與發布。
+
+打包者可在專案根目錄單獨建置外殼，使用獨立輸出目錄避免沿用原生版的 `lib0c.so`。
+
+```sh
+make build-fcitx5 VERSION=development SYSBUILD=build/flatpak \
+    PREFIX=/app/addons/ZeroC CPPFLAGS=-DZC_FLATPAK=1
+```
+
+- 外殼已整合 [bruce30262 的路徑與圖示補丁](https://github.com/bruce30262/0c-ime-flatpak/tree/682e94f2ec43bdbdd156ad166ddb8093728c5438/patches)。打包時可移除套用 `sandbox.patch`、`tray-icons.patch` 與複製 `tray-icons.h` 的步驟。仍可透過 `flatpak-config.h` 提供 `ZC_FLATPAK_APP`、`ZC_FLATPAK_BIN`、`ZC_FLATPAK_RUNTIME` 三個字串，自訂目錄時要同步調整 `PREFIX`。
+- 擴充套件仍需提供 `bin/0c-server` 和 `bin/0c-update` 啟動腳本，為子行程設定獨立的家目錄和 `XDG_RUNTIME_DIR`，處理設定視窗與更新交接。預設 socket 是 `$XDG_RUNTIME_DIR/app/org.fcitx.Fcitx5/0c/0c.sock`。外殼不會改動 Fcitx5 的環境變數。
+- 未開啟編譯選項或沒有 `/.flatpak-info` 時，外殼沿用原生版路徑。啟用後在沙盒內會檢查 App ID、執行期目錄與兩支啟動腳本。檢查失敗時不連線，也不搜尋原生安裝。
+- `make -C platforms/linux-fcitx5 test-flatpak` 可在未安裝 Flatpak 的 Linux 上模擬上述環境，涵蓋啟動路徑、新舊 socket、選單及系統匣圖示。完整套件與桌面操作由打包端驗證。
 
 ## 隔離桌面驗收
 
@@ -126,10 +144,26 @@ python3 platforms/linux-fcitx5/test/desktop_test.py --bundle <解壓套件目錄
 
 ```sh
 docker run --rm -v "$PWD":/w:ro <有 fcitx5 與 python3-gi 的映像> dbus-run-session -- \
-  sh /w/platforms/linux-fcitx5/test/shift_release_test.sh <lib0c.so> <0c-server> /w/testdata/toy
+  sh /w/platforms/linux-fcitx5/test/shift_release_test.sh <lib0c.so> <0c-server> <資料目錄>
 ```
 
 它在私有 session bus 起 Fcitx5（只開 DBus 與 IBus 介面）與 0c-server，從 Fcitx5 的 InputContext1 與 IBus portal 兩個入口單按左右 Shift，確認按下、放開都回 false 而且注／英確實切換。不要在日常桌面的 session bus 上執行。
+
+### 靈犀字根
+
+`make PRODUCT=zigen` 用同一份原始碼建出靈犀字根的外殼 `build-zigen/lib0c-zigen.so`，登記檔是 [0c-zigen-addon.conf](0c-zigen-addon.conf) 與六種輸入法各一份的 [0c-cangjie.conf](0c-cangjie.conf)、[0c-quick.conf](0c-quick.conf)、[0c-array.conf](0c-array.conf)、[0c-dayi.conf](0c-dayi.conf)、[0c-lingmi.conf](0c-lingmi.conf)、[0c-table.conf](0c-table.conf)，檔名決定種類。它可以和靈犀注音載入同一個 Fcitx5。引擎不支援或缺少詞庫時，按鍵原樣交給應用程式，切換提示寫「無法使用」，不會改用注音代打。靈米與自訂碼表的碼表由使用者匯入（[docs/zigen-tables.md](../../docs/zigen-tables.md)），還沒有碼表時按鍵同樣放行，每次切過來在輸入框旁說明要到「靈犀字根設定」匯入，四秒後收掉。
+
+同一支腳本多給靈犀字根的外殼與引擎，就會在載入兩套外殼的 Fcitx5 裡按過整套規則，也會測與注音互相切換：
+
+```sh
+go run scripts/native_toy.go <資料目錄>
+docker run --rm -v "$PWD":/w:ro -v <資料目錄>:/toy:ro <有 fcitx5 與 python3-gi 的映像> dbus-run-session -- \
+  sh /w/platforms/linux-fcitx5/test/shift_release_test.sh <lib0c.so> <0c-server> /toy <lib0c-zigen.so> <0c-zigen-server> [<0c-zigen-update>]
+```
+
+最後再給更新器時，接著測 `0c-zigen-update input-methods` 的查詢、加入與移除：Fcitx5 執行中經 D-Bus 改目前的群組，沒在執行時改 `profile`；兩種都核對其他輸入法、順序與預設輸入法沒有變。
+
+`test/products_test.sh` 用兩套真的套件測安裝、打字與移除互不影響，發布靈犀字根前要跑。
 
 ### Ubuntu 26.04／GNOME 50 的 GTK 設定
 

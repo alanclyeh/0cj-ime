@@ -1,5 +1,4 @@
 // 對應 core/personal.Store。JSON 編解碼只操作宿主提供的位元組。
-#include "cangjie_misses.h"
 #include "store.h"
 #include "third_party/yyjson/yyjson.h"
 #include <math.h>
@@ -15,7 +14,7 @@ static const char *const names[] = {
     [SEEN]="PhraseSeen", [PHRASES]="Phrases", [ORDER]="PhraseOrder",
     [TOMBS]="Tombstones", [READINGS]="Readings", [REJECTS]="Rejects",
     [CORRECTIONS]="Corrections", [ENGLISH]="English", [PRONOUNS]="Pronouns",
-    [ZHUYIN_KEYS]="ZhuyinKeys", [CANGJIE_MISSES]="CangjieMisses", [CANGJIE_PAIRS]="CangjiePairs"
+    [ZHUYIN_KEYS]="ZhuyinKeys"
 };
 
 static const char *string_of(json *v) {
@@ -100,29 +99,6 @@ static bool read_english(zc_personal *p, const char *key, json *obj) {
     return putval(p,ENGLISH,key,&e,sizeof e);
 }
 
-// null 與沒有這個欄位一樣。
-static json *miss_field(json *obj, const char *key) {
-    json *v=yyjson_obj_get(obj,key);
-    return yyjson_is_null(v) ? NULL : v;
-}
-
-// 格式不合的一筆略過，不能因為這份清單拒絕載入整份個人資料。沒有的欄位（或 null）是零值，同 Go。
-static bool read_miss(zc_personal *p, const char *key, json *obj) {
-    zc_cangjie_miss m={0};
-    json *wrong=miss_field(obj,"Typed"), *count=miss_field(obj,"Count"), *right=miss_field(obj,"Right");
-    const char *code=string_of(miss_field(obj,"Code")), *typed=wrong ? string_of(wrong) : "";
-    if (!code || !*code || strlen(code)>=sizeof(m.code) || strspn(code,"abcdefghijklmnopqrstuvwxyz")!=strlen(code) ||
-        !typed || strlen(typed)>=sizeof(m.typed) || strspn(typed,"abcdefghijklmnopqrstuvwxyz*")!=strlen(typed) ||
-        !yyjson_is_uint(count) || !yyjson_get_uint(count) || yyjson_get_uint(count)>UINT32_MAX ||
-        (right && (!yyjson_is_uint(right) || yyjson_get_uint(right)>UINT8_MAX)) ||
-        !timestamp(miss_field(obj,"Updated"),&m.updated)) return true;
-    m.count=(uint32_t)yyjson_get_uint(count);
-    m.right=(uint32_t)yyjson_get_uint(right);
-    strcpy(m.code,code);
-    strcpy(m.typed,typed);
-    return putval(p,CANGJIE_MISSES,key,&m,sizeof m);
-}
-
 static bool read_count(json *v, pronoun_count *c) {
     if (!v) return true;
     json *last = yyjson_obj_get(v,"LastManual"), *id = yyjson_obj_get(v,"Updated");
@@ -168,10 +144,10 @@ static bool read_item(zc_personal *p, field f, const char *k, json *v) {
     size_t i, count;
     json *key, *value;
     const char *s;
-    if ((f == BI || f == CANGJIE_PAIRS || f == BI_RD || f == PAIR_EV || f == READINGS || f == REJECTS || f == CONFIRMED)
+    if ((f == BI || f == BI_RD || f == PAIR_EV || f == READINGS || f == REJECTS || f == CONFIRMED)
         && !strchr(k,'\t')) return false;
     switch (f) {
-    case UNI: case BI: case CTX: case USES: case TOTAL: case CANGJIE_PAIRS:
+    case UNI: case BI: case CTX: case USES: case TOTAL:
         return yyjson_is_num(v) && setnum(p,f,k,yyjson_get_num(v));
     case UNI_RD: case BI_RD:
         if (!yyjson_is_obj(v)) return false;
@@ -183,7 +159,6 @@ static bool read_item(zc_personal *p, field f, const char *k, json *v) {
         }
         return true;
     case ENGLISH: return read_english(p,k,v);
-    case CANGJIE_MISSES: return read_miss(p,k,v);
     case PRONOUNS: return read_habit(p,k,v);
     case PAIR_EV: case WORD_EV: case CONFIRMED: case ZHUYIN_KEYS: {
         evidence e = {0};
@@ -440,7 +415,7 @@ static val *write_ev(doc *d, evidence e) {
 
 static val *write_item(doc *d, field f, const blob *v) {
     switch (f) {
-    case UNI: case BI: case CTX: case USES: case TOTAL: case CANGJIE_PAIRS: return yyjson_mut_real(d,number(v));
+    case UNI: case BI: case CTX: case USES: case TOTAL: return yyjson_mut_real(d,number(v));
     case READINGS: case TOMBS: return yyjson_mut_bool(d,integer(v) != 0);
     case REJECTS: case SEEN: return yyjson_mut_uint(d,integer(v));
     case ENGLISH: {
@@ -468,14 +443,6 @@ static val *write_item(doc *d, field f, const blob *v) {
                 if (!yyjson_mut_obj_add_val(d,cues,v->data+h->cues[i].offset,
                                             write_count(d,h->cues[i].count))) return NULL;
         }
-        return obj;
-    }
-    case CANGJIE_MISSES: {
-        const zc_cangjie_miss *m = (const zc_cangjie_miss *)v->data;
-        val *obj = yyjson_mut_obj(d);
-        if (!yyjson_mut_obj_add_str(d,obj,"Code",m->code) || !yyjson_mut_obj_add_str(d,obj,"Typed",m->typed) ||
-            !yyjson_mut_obj_add_uint(d,obj,"Count",m->count) || !yyjson_mut_obj_add_uint(d,obj,"Right",m->right) ||
-            !yyjson_mut_obj_add_sint(d,obj,"Updated",m->updated)) return NULL;
         return obj;
     }
     case WORD_EV: case PAIR_EV: case CONFIRMED: case ZHUYIN_KEYS: return write_ev(d,usage(v));
@@ -560,7 +527,7 @@ zc_store_status zc_personal_save(const zc_personal *p, char **data, size_t *size
         !write_recent(d,root,&p->symbols,"SymbolRecent","SymbolStats") ||
         (p->palette_tab && !yyjson_mut_obj_add_str(d,root,"PaletteTab",p->palette_tab))) goto done;
     for (field f = UNI; f <= EXTRA; ++f) {
-        if (f == TOTAL || ((f == CANGJIE_MISSES || f == CANGJIE_PAIRS) && !p->fields[f].used)) continue; // 沒用過時不寫，同 Go 的 omitempty
+        if (f == TOTAL) continue;
         if (f == ORDER) {
             const blob *v = get(p,f,"");
             if (v && !yyjson_mut_obj_add_val(d,root,names[f],write_item(d,f,v))) goto done;

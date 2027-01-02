@@ -7,6 +7,7 @@ final class RequestQueue {
     struct Item {
         let request: Request
         let characters: String?
+        let previewDigit: String?
     }
     private var items: [Item] = []
     private var generation = 0
@@ -16,6 +17,8 @@ final class RequestQueue {
     var cancellationGeneration: Int { generation }
     var isEmpty: Bool { items.isEmpty }
     var count: Int { items.count }
+    /// 排隊中的按鍵原本會打出的文字。
+    var characters: String { items.compactMap(\.characters).joined() }
 
     /// Recover unsent ordinary English text without consuming a native host
     /// command. Never speculate about an in-flight request or Chinese input.
@@ -82,8 +85,8 @@ final class RequestQueue {
         action()
     }
 
-    func append(_ request: Request, characters: String? = nil) {
-        items.append(Item(request: request, characters: characters))
+    func append(_ request: Request, characters: String? = nil, previewDigit: String? = nil) {
+        items.append(Item(request: request, characters: characters, previewDigit: previewDigit))
     }
 
     func clear() {

@@ -46,6 +46,18 @@
     --hit-muted: #b4c0c5;
   }
 }
+/* 靈犀字根（#433）：主色是深赭紅，與它的圖示、狀態列圖示同一組顏色。 */
+:root[data-product="0c-zigen"] {
+  --accent: #8f3d22;
+  --accent-soft: #f2e6df;
+}
+@media (prefers-color-scheme: dark) {
+  :root[data-product="0c-zigen"] {
+    --accent: #eba285;
+    --accent-text: #37150a;
+    --accent-soft: #3d2820;
+  }
+}
 * { box-sizing: border-box; }
 html, body { height: 100%; }
 body {
@@ -61,6 +73,22 @@ body {
   padding: 20px 12px; background: var(--panel); border-right: 1px solid var(--line);
 }
 .brand { display: flex; align-items: center; gap: 10px; padding: 4px 10px 12px; font-weight: 650; font-size: 17px; }
+.brand[hidden], .products[hidden] { display: none; }
+/* 兩套輸入法都裝了、共用這個設定程式時，品牌那一列換成切換（README 的「兩套共用一個設定程式」）。 */
+.products {
+  display: grid; grid-template-columns: 1fr 1fr; gap: 4px; flex: none; margin: 0 0 12px; padding: 4px;
+  border: 1px solid var(--line); border-radius: 12px; background: var(--bg);
+}
+.product {
+  display: flex; align-items: center; justify-content: center; gap: 7px; padding: 6px 8px;
+  border: 1px solid transparent; border-radius: 8px; background: transparent; color: var(--muted);
+  font: inherit; font-weight: 600; cursor: pointer;
+}
+.product img { opacity: .55; }
+.product:hover { color: var(--text); }
+.product:hover img { opacity: .85; }
+.product[aria-pressed="true"] { background: var(--panel); border-color: var(--line-strong); color: var(--accent); }
+.product[aria-pressed="true"] img { opacity: 1; }
 .navlist { display: flex; flex-direction: column; gap: 4px; }
 .nav {
   display: flex; align-items: center; justify-content: space-between; gap: 8px;
@@ -160,11 +188,12 @@ dl.facts dt { color: var(--muted); }
 dl.facts dd { margin: 0; word-break: break-all; }
 .email { color: var(--text); font-weight: 600; -webkit-user-select: all; user-select: all; }
 code, .mono { font-family: ui-monospace, "SF Mono", "Cascadia Mono", "Noto Sans Mono", monospace; font-size: 13px; }
-pre.cmd { background: var(--accent-soft); padding: 10px 14px; border-radius: 8px; overflow-x: auto; margin: 6px 0; }
+pre.cmd { background: var(--accent-soft); padding: 10px 14px; border-radius: 8px; white-space: pre-wrap; overflow-wrap: anywhere; margin: 6px 0; }
 @media (max-width: 720px) {
   .app { grid-template-columns: 1fr; grid-template-rows: auto 1fr; }
   .side { flex-direction: row; flex-wrap: wrap; align-items: center; border-right: 0; border-bottom: 1px solid var(--line); padding: 10px; }
   .brand { padding: 4px 10px; }
+  .products { margin: 0; }
   .navlist { flex: 1 1 100%; flex-direction: row; flex-wrap: wrap; }
   main { padding: 20px 16px 40px; }
   .toast { left: 16px; right: 16px; }
@@ -230,6 +259,23 @@ button.link {
   font: inherit; font-size: 13px; background: transparent; border: 0; color: var(--accent); cursor: pointer; padding: 4px 6px; border-radius: 6px;
 }
 button.link:hover { background: var(--accent-soft); }
+
+/* ---- 靈犀字根總覽的「輸入法」與匯入碼表（#463） ---- */
+#page-overview .desc { overflow-wrap: anywhere; }
+.row .desc.trouble { color: var(--warn); font-weight: 600; }
+.method-actions { display: flex; align-items: center; gap: 8px; }
+.method-actions button, .method-actions .status-ok { white-space: nowrap; }
+.table-back { margin: 0 0 4px -6px; }
+.table-current { margin-bottom: 14px; }
+.table-download { padding: 14px 0 16px; display: flex; flex-direction: column; gap: 8px; }
+.table-download .label { font-weight: 600; }
+.table-download .desc { color: var(--muted); font-size: 13px; }
+.table-download progress { width: 100%; height: 8px; accent-color: var(--accent); }
+.table-url-row { display: flex; gap: 10px; }
+.table-url-row button { flex: none; white-space: nowrap; }
+.table-url {
+  flex: 1 1 auto; min-width: 0; font: inherit; color: var(--text); background: var(--bg); border: 1px solid var(--muted); border-radius: 8px; padding: 7px 10px;
+}
 /* 停用原因在另一頁時的「到「鍵盤與符號」修改…」（#207）：跟說明文字對齊。 */
 .row .desc button.link.goto { padding: 2px 4px; margin-left: -4px; }
 /* 說明後面的「說明」連結與選中選項的提示（#362）。連結接在句子後面、不換行拆開；提示用左邊一條線跟說明分開。
@@ -247,7 +293,6 @@ button.icon {
 .vactions { display: inline-flex; align-items: center; gap: 4px; }
 .vrow.learned { grid-template-columns: auto minmax(5.5em, max-content) minmax(0, 1fr) auto auto; }
 .vrow.forgotten { grid-template-columns: auto minmax(0, 1fr) auto; }
-.vrow.miss { grid-template-columns: 2.5em minmax(0, 1fr) auto 4em auto; }
 .vsel, .vcheck input { width: 16px; height: 16px; margin: 0; accent-color: var(--accent); }
 .vbulk { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 14px; padding: 10px 0; border-bottom: 1px solid var(--line); }
 .vbulk .vactions { margin-left: auto; }
@@ -329,10 +374,6 @@ input.port { width: 8em; }
 @media (max-width: 720px) {
   .vrow { grid-template-columns: minmax(0, 1fr) auto; }
   .vrow.learned { grid-template-columns: auto minmax(0, 1fr) auto; }
-  .vrow.miss { grid-template-columns: 2.5em minmax(0, 1fr) auto; }
-  .vrow.miss > .vword { grid-row: 1 / span 3; }
-  .vrow.miss > :not(.vword, button) { grid-column: 2; }
-  .vrow.miss > button { grid-column: 3; grid-row: 1 / span 3; }
   .vrow.learned > .vsel { grid-row: 1 / span 3; }
   .vrow.learned > .vword, .vrow.learned > .vreading, .vrow.learned > .vmeta { grid-column: 2; }
   .vrow.learned > :last-child { grid-column: 3; grid-row: 1 / span 3; }

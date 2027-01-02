@@ -49,12 +49,12 @@ struct UpdateMenuStatus: Decodable {
         switch blocked?.reason {
         case "needs_relogin":
             // 正在執行的外殼就是更新目標：已經生效，只是更新器還沒確認，不要叫使用者再登出一次（#77）。
-            if let shell, !shell.isEmpty, shell == target?.version { return "\(Product.title) \(shell)" }
-            return "\(Product.title) \(version) · 重新登入後生效"
-        case "health_failed", "install_failed": return "\(Product.title) \(version) · 更新未完成"
+            if let shell, !shell.isEmpty, shell == target?.version { return "\(Product.name) \(shell)" }
+            return "\(Product.name) \(version) · 重新登入後生效"
+        case "health_failed", "install_failed": return "\(Product.name) \(version) · 更新未完成"
         default:
             if let target = target { return "有新版本 \(target.version)" }
-            return "\(Product.title) \(version)"
+            return "\(Product.name) \(version)"
         }
     }
 
@@ -86,13 +86,7 @@ final class UpdateMenuMonitor {
     private var operationFailed = false
     private var openingSettings = false
 
-    /// App 裡有沒有 0c-update。開啟失敗的原因由它說明，它自己不在時（沒帶 UPDATER 的開發建置）沒有人會說，按了像是沒反應。
-    private let updaterBundled: () -> Bool
-
-    init(runner: @escaping Runner = UpdateMenuMonitor.runUpdater, updaterBundled: @escaping () -> Bool = UpdateMenuMonitor.hasUpdater) {
-        self.runner = runner
-        self.updaterBundled = updaterBundled
-    }
+    init(runner: @escaping Runner = UpdateMenuMonitor.runUpdater) { self.runner = runner }
 
     func start() {
         refresh()
@@ -138,7 +132,7 @@ final class UpdateMenuMonitor {
             item.state = checked ? .on : .off
             menu.addItem(item)
         }
-        if updaterBundled() { add("設定…", Self.settingsCommand) } else { add("設定…（這個版本沒有附設定程式）") }
+        add("設定…", Self.settingsCommand)
         // 「我的詞彙…」只在 features.vocab 為真時出現（#125）。
         if status?.vocab == true { add("我的詞彙…", Self.vocabCommand) }
         menu.addItem(.separator())
@@ -262,13 +256,10 @@ final class UpdateMenuMonitor {
         return ["snooze", "-target", version, "-target-sha256", sha256]
     }
 
-    private static var updater: URL? { Bundle.main.executableURL?.deletingLastPathComponent().appendingPathComponent("0c-update") }
-    static func hasUpdater() -> Bool { updater.map { FileManager.default.isExecutableFile(atPath: $0.path) } ?? false }
-
     private static func runUpdater(_ args: [String], done: @escaping (Result<Data, Error>) -> Void) {
         DispatchQueue.global(qos: .utility).async {
-            guard let executable = updater else {
-                done(.failure(NSError(domain: "0c.update", code: 1))); return
+            guard let executable = Bundle.main.executableURL?.deletingLastPathComponent().appendingPathComponent(Product.id + "-update") else {
+                done(.failure(NSError(domain: Product.agent, code: 1))); return
             }
             let process = Process()
             let output = Pipe()
@@ -287,7 +278,7 @@ final class UpdateMenuMonitor {
                 process.waitUntilExit()
                 deadline.cancel()
                 if process.terminationStatus == 0 { done(.success(data)) }
-                else { done(.failure(NSError(domain: "0c.update", code: Int(process.terminationStatus)))) }
+                else { done(.failure(NSError(domain: Product.agent, code: Int(process.terminationStatus)))) }
             } catch { done(.failure(error)) }
         }
     }

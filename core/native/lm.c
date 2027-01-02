@@ -2,15 +2,21 @@
 #include "lm_prob.h"
 #include "binfmt.h"
 #include "custom.h"
+#include "scalar.h"
 
 #include <math.h>
 #include <stdlib.h>
+#include <string.h>
+
+// 組字條只拿基本漢字區的字頻打破詞頭與單字之間的分歧。每份模型共用 82 KiB。
+enum { HAN_FIRST=0x4e00, HAN_END=0xa000 };
 
 struct zc_lm {
     column words, off, uni, left, right, q;
     bool packed;
     uint32_t crc;   // 檔尾 CRC32，詞庫檔 v2 用它確認配對
     double floor[ZC_CUSTOM_LENGTH+1];
+    float char_mass[];
 };
 
 static uint32_t right_at(const zc_lm *l, size_t i) {
@@ -74,7 +80,13 @@ static bool word_floors(zc_lm *l) {
         size_t a=u32(l->off.data+4*i), b=u32(l->off.data+4*(i+1)), len=0;
         // 數字搭配的條件不是詞，排除於自訂詞的字數分位。
         if (b-a>=2 && !memcmp(l->words.data+a,"<#",2)) { lengths[i]=0; continue; }
-        for (; a<b && len<N; ++a) len+=(l->words.data[a]&0xc0)!=0x80;
+        // 同一次走訪把詞頻加給每個位置的字。模型每個詞面只有一筆，不重算多音詞。
+        const char *p=(const char *)l->words.data+a, *end=p+(b-a);
+        uint32_t ch;
+        while (p<end && zc_next_scalar(&p,end,&ch)) {
+            if (ch>=HAN_FIRST && ch<HAN_END) l->char_mass[ch-HAN_FIRST]+=f32(l->uni.data+4*i);
+            ++len;
+        }
         lengths[i]=len<N ? (uint8_t)len : 0;
         ++count[lengths[i]];
     }
@@ -106,6 +118,14 @@ static bool word_floors(zc_lm *l) {
     return true;
 }
 
+double zc_lm_char_mass(const zc_lm *l, const char *word, size_t bytes) {
+    if (!l->uni.count || !word) return 0;
+    const char *end=word+bytes;
+    uint32_t ch;
+    if (!zc_next_scalar(&word,end,&ch) || word!=end || ch<HAN_FIRST || ch>=HAN_END) return 0;
+    return l->char_mass[ch-HAN_FIRST];
+}
+
 double zc_lm_custom_floor(const zc_lm *l, size_t length) {
     if (!l->uni.count) return 1e-6;
     return l->floor[length>ZC_CUSTOM_LENGTH ? ZC_CUSTOM_LENGTH : length];
@@ -117,7 +137,7 @@ const zc_lm *zc_lm_empty(void) {
 }
 
 zc_lm *zc_lm_open(const void *data, size_t size) {
-    zc_lm *l = calloc(1, sizeof(*l));
+    zc_lm *l = calloc(1, sizeof(*l)+(HAN_END-HAN_FIRST)*sizeof(float));
     if (!l) return NULL;
     const zc_field fields[] = {
         {&l->words, 1}, {&l->off, 4}, {&l->uni, 4},
@@ -149,30 +169,6 @@ uint32_t zc_lm_find(const zc_lm *l, const char *word, size_t bytes) {
         else hi = mid;
     }
     return ZC_UNSEEN_ID;
-}
-
-const char *zc_lm_word(const zc_lm *l, uint32_t id, size_t *bytes) {
-    size_t off = u32(l->off.data + 4*(size_t)id);
-    *bytes = u32(l->off.data + 4*((size_t)id+1)) - off;
-    return (const char *)l->words.data + off;
-}
-
-// 詞面依位元組排序，同一個開頭的詞相連，prefix 本身排最前面。
-void zc_lm_prefixed(const zc_lm *l, const char *prefix, size_t bytes, uint32_t *begin, uint32_t *end) {
-    size_t at[2];
-    for (int side = 0; side < 2; ++side) {
-        size_t lo = side ? at[0] : 0, hi = l->uni.count;
-        while (lo < hi) {
-            size_t mid = lo + (hi - lo)/2, len;
-            const char *w = zc_lm_word(l, (uint32_t)mid, &len);
-            int cmp = memcmp(w, prefix, len < bytes ? len : bytes);
-            if (cmp < 0 || (!cmp && (len <= bytes || side))) lo = mid+1;
-            else hi = mid;
-        }
-        at[side] = lo;
-    }
-    *begin = (uint32_t)at[0];
-    *end = (uint32_t)at[1];
 }
 
 uint32_t zc_lm_entry_id(const zc_lm *l, zc_entry e) {
@@ -211,4 +207,161 @@ double zc_lm_bi(const zc_lm *l, uint32_t left, uint32_t right) {
         else hi = mid;
     }
     return 0;
+}
+
+// 把 left 斷成詞的所有方式加總，最後一個詞可以還沒打完，與 0c-zigen 的 decode.Context 相同。
+// 字根一次打一個字，沒有讀音可以交給整句解碼，所以直接由字面算。
+enum { NEXT_LEFT=8, NEXT_WORD=4 };
+static const double next_bigram=.9;
+
+// 從 lo 起第一個不小於 word 的詞。
+static size_t from(const zc_lm *l, size_t lo, const char *word, size_t bytes) {
+    size_t hi=l->uni.count;
+    while (lo<hi) {
+        size_t mid=lo+(hi-lo)/2;
+        if (compare(l,mid,word,bytes)<0) lo=mid+1;
+        else hi=mid;
+    }
+    return lo;
+}
+
+static bool begins(const zc_lm *l, size_t i, const char *head, size_t bytes) {
+    size_t off=u32(l->off.data+4*i);
+    return u32(l->off.data+4*(i+1))-off>=bytes && !memcmp(l->words.data+off,head,bytes);
+}
+
+static bool completion_word(const char *word, size_t len, size_t size, size_t chars) {
+    if (size<=len || size>4*NEXT_WORD) return false;
+    const char *q=word+len;
+    while (q<word+size) {
+        uint32_t c;
+        if (!zc_next_scalar(&q,word+size,&c) || !zc_is_han(c) || ++chars>NEXT_WORD) return false;
+    }
+    return true;
+}
+
+void zc_lm_completions(const zc_lm *l, const char *head, size_t len, size_t chars, zc_successor visit, void *host) {
+    if (!len || chars>=NEXT_WORD) return;
+    for (size_t i=from(l,0,head,len); i<l->uni.count && begins(l,i,head,len); ++i) {
+        size_t off=u32(l->off.data+4*i), size=u32(l->off.data+4*(i+1))-off;
+        const char *word=(const char *)l->words.data+off;
+        if (completion_word(word,len,size,chars)) visit(host,word,size,zc_lm_uni(l,(uint32_t)i));
+    }
+}
+
+typedef struct {
+    zc_lm_next *items;
+    size_t count, longest;
+    const char *open; // 最後一個詞已經打出來的部分
+    size_t bytes;
+    double weight;
+} next_words;
+
+static void next_word(void *host, const char *word, size_t bytes, double p) {
+    next_words *x=host;
+    if (bytes<=x->bytes || memcmp(word,x->open,x->bytes)) return;
+    word+=x->bytes;
+    bytes-=x->bytes;
+    for (size_t n=1; n<=bytes && n<=x->longest; ++n) {
+        if (n<bytes && ((unsigned char)word[n]&0xc0)==0x80) continue;
+        size_t lo=0, hi=x->count;
+        while (lo<hi) {
+            size_t mid=lo+(hi-lo)/2, m=x->items[mid].bytes;
+            int order=memcmp(x->items[mid].text,word,m<n ? m : n);
+            if (!order) order=(m>n)-(m<n);
+            if (!order) { x->items[mid].weight+=p*x->weight; break; }
+            if (order<0) lo=mid+1;
+            else hi=mid;
+        }
+    }
+}
+
+static double extend(const zc_lm *l, const double *p, const uint32_t *id, uint32_t w) {
+    double mass=0;
+    for (size_t j=0; j<=NEXT_WORD; ++j) if (p[j]>0)
+        mass+=p[j]*(next_bigram*zc_lm_bi(l,id[j],w)+(1-next_bigram)*zc_lm_uni(l,w));
+    return mass;
+}
+
+static size_t left_paths(const zc_lm *l, const char *left, size_t bytes, size_t *at,
+                         double p[][NEXT_WORD+1], uint32_t id[][NEXT_WORD+1]) {
+    size_t n=0;
+    at[NEXT_LEFT]=bytes;
+    for (size_t i=bytes; i && n<NEXT_LEFT; ) {
+        do --i; while (i && ((unsigned char)left[i]&0xc0)==0x80);
+        at[NEXT_LEFT-++n]=i;
+    }
+    memmove(at,at+NEXT_LEFT-n,(n+1)*sizeof(*at));
+    // 前 end 個字斷完詞、最後一個詞有 k 個字的機率。
+    p[0][0]=1;
+    id[0][0]=zc_lm_find(l,"<s>",3);
+    for (size_t end=1; end<=n; ++end) for (size_t k=1; k<=NEXT_WORD && k<=end; ++k) {
+        size_t start=end-k;
+        uint32_t w=id[end][k]=zc_lm_find(l,left+at[start],at[end]-at[start]);
+        if (w==ZC_UNSEEN_ID && k>1) continue; // 沒有的單字也算一個詞，前文才不會斷在這裡
+        p[end][k]=extend(l,p[start],id[start],w);
+    }
+    return n;
+}
+
+// 逐字送出的字根沒有多字詞的讀音索引。用猜字的斷詞機率，從詞面索引找出能接完最後一個詞的建議。
+// 與「到這裡就打完了」一起比較，避免每個字都跳提示。current 是還在候選窗的字，不能截掉它的開頭。
+zc_lm_next zc_lm_complete(const zc_lm *l, const char *left, size_t bytes, size_t current) {
+    size_t at[NEXT_LEFT+1];
+    double p[NEXT_LEFT+1][NEXT_WORD+1]={{0}};
+    uint32_t id[NEXT_LEFT+1][NEXT_WORD+1];
+    size_t n=left_paths(l,left,bytes,at,p,id);
+    zc_lm_next best={0};
+    double total=0;
+    for (size_t k=1; k<=NEXT_WORD; ++k) total+=p[n][k];
+    for (size_t start=n>=NEXT_WORD ? n-NEXT_WORD+1 : 0; start<n; ++start) {
+        size_t len=bytes-at[start];
+        if (len<current) break;
+        const char *head=left+at[start];
+        for (size_t i=from(l,0,head,len); i<l->uni.count && begins(l,i,head,len); ++i) {
+            size_t off=u32(l->off.data+4*i), size=u32(l->off.data+4*(i+1))-off;
+            const char *word=(const char *)l->words.data+off;
+            if (!completion_word(word,len,size,n-start)) continue;
+            double mass=extend(l,p[start],id[start],(uint32_t)i);
+            total+=mass;
+            if (mass>best.weight) best=(zc_lm_next){word+len-current,size-len+current,mass};
+        }
+    }
+    if (total>0) best.weight/=total;
+    return best;
+}
+
+void zc_lm_weigh(const zc_lm *l, const char *left, size_t bytes, zc_lm_next *items, size_t count) {
+    size_t at[NEXT_LEFT+1];
+    double p[NEXT_LEFT+1][NEXT_WORD+1]={{0}};
+    uint32_t id[NEXT_LEFT+1][NEXT_WORD+1];
+    size_t n=left_paths(l,left,bytes,at,p,id);
+    next_words x={.items=items,.count=count};
+    for (size_t i=0; i<count; ++i) {
+        items[i].weight=0;
+        if (items[i].bytes>x.longest) x.longest=items[i].bytes;
+    }
+    char head[128];
+    for (size_t start=n>=NEXT_WORD ? n-NEXT_WORD+1 : 0; start<=n; ++start) {
+        x.open=left+at[start];
+        x.bytes=bytes-at[start];
+        double total=0;
+        for (size_t j=0; j<=NEXT_WORD; ++j) if (p[start][j]>0) {
+            total+=p[start][j];
+            x.weight=next_bigram*p[start][j];
+            zc_lm_successors(l,id[start][j],next_word,&x);
+        }
+        if (total<=0) continue;
+        size_t w=0;
+        for (size_t i=0; i<count; ++i) {
+            size_t len=x.bytes+items[i].bytes;
+            if (len>sizeof(head)) continue;
+            memcpy(head,x.open,x.bytes);
+            memcpy(head+x.bytes,items[i].text,items[i].bytes);
+            double sum=0;
+            w=from(l,w,head,len);
+            for (size_t j=w; j<l->uni.count && begins(l,j,head,len); ++j) sum+=zc_lm_uni(l,(uint32_t)j);
+            items[i].weight+=(1-next_bigram)*total*sum;
+        }
+    }
 }

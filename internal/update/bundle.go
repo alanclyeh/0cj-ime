@@ -136,7 +136,7 @@ func Verify(root, targetOS, targetArch string) (*Release, error) {
 	if err := json.Unmarshal(b, &r); err != nil {
 		return nil, err
 	}
-	if r.Schema != 1 || r.Product != "0c" || !ValidVersion(r.Version) {
+	if r.Schema != 1 || r.Product != product.ID || !ValidVersion(r.Version) {
 		return nil, fmt.Errorf("unsupported release metadata")
 	}
 	// Read the first Linux preview bundles, which predate explicit OS/arch fields.
@@ -151,30 +151,44 @@ func Verify(root, targetOS, targetArch string) (*Release, error) {
 		return nil, fmt.Errorf("unknown release channel")
 	}
 	data := []string{"manifest.json", "lexicon.bin", "lm.bin", "NOTICE.txt", "report.txt"}
+	// 行列、大易是 0.9.9 起才有的檔案，不列為必要：回復到 0.9.8 時也用這份檢查。新套件有沒有帶齊由 package_release.py 檢查。
+	zigenData := []string{"data/zigen/manifest.json", "data/zigen/cangjie.bin", "data/zigen/quick.bin"}
 	var required []string
 	for _, n := range data {
 		required = append(required, "data/"+n)
 	}
 	switch targetOS {
 	case "darwin":
-		// 字典與神經模型放在 App 內，整個 App 是一個版本單位。
-		required = []string{"0c-update", MacApp + "/Contents/Info.plist", MacApp + "/" + product.MacExecutable, MacApp + "/Contents/MacOS/0c-server"}
+		// 字典與神經模型放在 App 內，整個 0c.app 是一個版本單位。
+		required = []string{product.ID + "-update", MacApp + "/Contents/Info.plist", MacApp + "/Contents/MacOS/" + product.ID, MacApp + "/Contents/MacOS/" + product.ID + "-server"}
 		for _, n := range data {
 			required = append(required, MacApp+"/Contents/Resources/data/"+n)
 		}
+		if product.Zigen {
+			for _, n := range zigenData {
+				required = append(required, MacApp+"/Contents/Resources/"+n)
+			}
+		}
 	case "linux":
-		required = append(required, "install.py")
+		if product.Zigen {
+			required = append(required, zigenData...)
+		} else {
+			required = append(required, "install.py")
+		}
 		if _, ok := r.Files[LinuxLegacyServer]; ok {
 			required = append(required, LinuxLegacyServer, "lib/libzuin.so")
 		} else {
-			required = append(required, "bin/0c-server", "lib/lib0c.so")
+			required = append(required, "bin/"+product.ID+"-server", "lib/lib"+product.ID+".so")
 		}
 	case "windows":
 		layout, err := WindowsLayoutOf(r.Files)
 		if err != nil {
 			return nil, err
 		}
-		required = append(required, "0c-update.exe", layout.DLL, layout.Server, layout.UI)
+		required = append(required, product.ID+"-update.exe", layout.DLL, layout.Server, layout.UI)
+		if product.Zigen {
+			required = append(required, zigenData...)
+		}
 		if r.TSFRegistration != "" && !hashPattern.MatchString(r.TSFRegistration) {
 			return nil, fmt.Errorf("invalid tsf_registration")
 		}
@@ -282,7 +296,7 @@ func StageIn(scratch, archive, expected, targetOS, targetArch string) (string, f
 	return root, cleanup, nil
 }
 
-const stagePrefix = "0c-update-"
+const stagePrefix = product.ID + "-update-"
 
 // RemoveStale 刪除 dir 底下名稱以 prefixes 開頭、超過 age 沒有變動的目錄：被中斷的下載與安裝留下的暫存，
 // 放在使用者資料目錄時不像 /tmp 會在重開機後消失。dir 必須是更新器專用的暫存根目錄，不要傳使用者的資料夾。

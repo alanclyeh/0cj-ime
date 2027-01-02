@@ -25,11 +25,11 @@ type adoptionFixture struct {
 func newAdoptionFixture(t *testing.T) *adoptionFixture {
 	t.Helper()
 	f := &adoptionFixture{base: t.TempDir(), old: []uiProcess{{PID: 123}}, away: true, state: "enabled"}
-	f.app = filepath.Join(f.base, "0cj.app")
+	f.app = filepath.Join(f.base, "0c.app")
 	for name, contents := range map[string]string{
-		"0cj.app/Contents/MacOS/0cj": "executable",
-		"0cj.app/Contents/Library/LaunchAgents/io.github.alanclyeh.0cj.update.plist": "sealed plist",
-		"install-receipt.json": `{"schema":1,"active":true,"app":"0cj.app"}`,
+		"0c.app/Contents/MacOS/0c":                                       "executable",
+		"0c.app/Contents/Library/LaunchAgents/com.biggo.0c.update.plist": "sealed plist",
+		"install-receipt.json":                                           `{"schema":1,"active":true,"app":"0c.app"}`,
 	} {
 		p := filepath.Join(f.base, name)
 		if err := os.MkdirAll(filepath.Dir(p), 0700); err != nil {
@@ -75,7 +75,7 @@ func newAdoptionFixture(t *testing.T) *adoptionFixture {
 }
 
 func (f *adoptionFixture) identity() string {
-	return agentInstallIdentity(f.base, filepath.Join(f.app, "Contents/MacOS/0cj"))
+	return agentInstallIdentity(f.base, filepath.Join(f.app, "Contents/MacOS/0c"))
 }
 
 func TestAdoptScheduleNativeSafeHandoverAndSteadyStatus(t *testing.T) {

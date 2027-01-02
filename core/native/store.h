@@ -11,7 +11,7 @@
 typedef enum {
     UNI, BI, CTX, USES, TOTAL, UNI_RD, BI_RD, WORD_EV, PAIR_EV, CONFIRMED,
     PICKED, SEEN, PHRASES, ORDER, TOMBS, READINGS, REJECTS, CORRECTIONS,
-    ENGLISH, PRONOUNS, ZHUYIN_KEYS, CANGJIE_MISSES, CANGJIE_PAIRS, EXTRA, DIVERSITY, TABLES
+    ENGLISH, PRONOUNS, ZHUYIN_KEYS, EXTRA, DIVERSITY, TABLES
 } field;
 
 enum { HOUR = 3600, DAY = 24*HOUR, MAX_CORRECTION = 8, MAX_PHRASE = 4 };
@@ -109,6 +109,7 @@ struct zc_personal {
     size_t nphrases;
     uint64_t serial, generation, revision;
     double habit_lift, type_prior, mu; // 模型參數，不寫入 user.json
+    double start_mu; // 句首另用的 mu，字根才有。0 是不分
     int64_t now, pruned_day;
     int64_t wall_time; // 宿主最近提供的秒數，批次時間不沿用學習的整點時間
     bool time_set, writing, failed;

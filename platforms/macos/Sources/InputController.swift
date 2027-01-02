@@ -17,9 +17,7 @@ final class LingxiInputController: IMKInputController {
     }()
     private var snapshot: Snapshot? {
         didSet {
-            endHint() // 換了快照，畫面上的聯想提示就不在了
             guard snapshot == nil else { return }
-            confirmed = nil // session 跟著重設，引擎那邊沒有前文了
             shownMarked = nil
             // 重設、失焦、改插入文字：下一段組字重新決定要不要浮動（#84）。
             floating.compositionEnded()
@@ -28,16 +26,9 @@ final class LingxiInputController: IMKInputController {
     // 上一次交給 App 的組字；內容相同時不重送（#108）。snapshot 清空（重設、失焦、改插入文字）時一併忘記。
     private var shownMarked: MarkedText.Shown?
     private var rendering = false
-    // 最近一次提交的代號與文字：下一段組字前確認游標仍緊接其後，才請引擎以它作為前文。
+    // 最近一次提交的代號與文字：每段組字前確認游標仍緊接其後，才請引擎以它作為前文。確認過的代號是 0，組字清掉之後
+    // 還要再確認：點到別處、刪字時 App 不一定通知輸入法。
     private var pendingContext: (id: UInt64, text: String)?
-    // 倉頡聯想：等下一輪主迴圈確認的送出代號。
-    private var hintPending: UInt64?
-    // 立刻確認過的前文與當時的游標（不論有沒有提示）。引擎留著它直到下一次送出、開始組字或收到 context on:false，
-    // 所以沒在組字時的下一個鍵之前要核對，不符就讓引擎丟掉。
-    private var confirmed: (text: String, caret: NSRange)?
-    // 提示看得到時的全域滑鼠監看：nil 表示畫面上沒有提示。
-    private var hintMonitor: Any?
-    deinit { endHint() }
     private let replacement = NSRange(location: NSNotFound, length: 0)
     // 引擎冷啟動期間暫存的請求（含原始字元，引擎不處理時補送給 App），連上後依序重送。
     private let queued = RequestQueue()
@@ -78,6 +69,18 @@ final class LingxiInputController: IMKInputController {
     private var capsMode = false
     // 這次開啟送的是 mode（舊引擎沒有 caps_lock_request，或剛登入引擎還沒起來問不到）：關閉也送 mode，照舊回注音／共用的模式。
     private var capsViaMode = false
+    // #477：系統剛確認已解除鎖定時，App 排隊中的事件可能還帶著大寫。看到第一個未鎖定的事件或
+    // 系統真的又鎖定就恢復只看事件。平常打字不查 HID。
+    private var awaitingCapsRelease = false
+
+    private func capsLock(_ event: NSEvent) -> Bool {
+        let on = event.modifierFlags.contains(.capsLock)
+        if awaitingCapsRelease {
+            if on, SystemCapsLock.isOn == false { return false }
+            awaitingCapsRelease = false
+        }
+        return on
+    }
 
     private func syncCaps(_ on: Bool, client: IMKTextInput, showHint: Bool) {
         // 沒變化時不碰引擎能力（剛登入還不知道時會同步問一次引擎）。核心忘了 Caps Lock（mode 請求、重開 session）時重新告訴它。
@@ -109,13 +112,14 @@ final class LingxiInputController: IMKInputController {
         // 冷啟動／排隊時快照仍可能是舊的，與 Shift 一樣不先猜測提示。
         guard session.modeSwitchHint, !queued.isProcessing, queued.isEmpty, let mode = snapshot?.mode else { return }
         hint.level = panel.level
-        hint.showHint(mode == "english" ? "英" : "中", at: caretRect(client))
+        hint.showHint(mode == "english" ? "英" : session.kind.indicator, at: caretRect(client))
     }
 
     private func handleFlags(_ event: NSEvent, client: IMKTextInput) -> Bool {
-        let key = FlagsKey.of(keyCode: event.keyCode, capsLock: event.modifierFlags.contains(.capsLock), capsMode: capsMode)
+        let caps = capsLock(event)
+        let key = FlagsKey.of(keyCode: event.keyCode, capsLock: caps, capsMode: capsMode)
         if key == .capsLock {
-            syncCaps(event.modifierFlags.contains(.capsLock), client: client, showHint: true)
+            syncCaps(caps, client: client, showHint: true)
             return false
         }
         guard key != .other else {
@@ -141,6 +145,13 @@ final class LingxiInputController: IMKInputController {
         // 確定是單按時才看設定（快取，不等引擎）；這一側沒開時照舊交給系統。
         guard toggle, session.shiftToggles(left: left) else { return false }
         guard send(Request(type: "toggle", restore: toggleArmed ? true : nil), to: client) else { return false }
+        // 只有單按 Shift 的這次 toggle 已確認從英文切回注音才解除鎖定（#477）。
+        // activateServer、setValue 也會在換文件時發生，排隊中的請求則還沒有切換結果。
+        if caps, !queued.isProcessing, queued.isEmpty, snapshot?.mode == "zhuyin",
+           session.capsLockOffOnZhuyin, SystemCapsLock.turnOff() {
+            awaitingCapsRelease = true
+            syncCaps(false, client: client, showHint: false)
+        }
         toggleArmed = true
         showModeHint(client)
         return true
@@ -151,31 +162,47 @@ final class LingxiInputController: IMKInputController {
         let started = ShellStats.shared.mark()
         defer { ShellStats.shared.noteStall("key", since: started) }
         guard let event, let client = sender as? IMKTextInput else { return false }
+        if !prepared {
+            prepare(client)
+            Product.log("key before activateServer; using %@", session.kind.rawValue)
+        }
         RetireMonitor.shared.noteKey()
         if event.type == .keyDown {
-            ShellStats.shared.noteKey()
             floating.keyArrives(composing: snapshot?.composing == true)
         }
         Self.live.add(self)
-        guard !bypassSecureInput(client) else { return false }
+        guard !bypassSecureInput(client) else {
+            if event.type == .keyDown { explainSecureInput(client, modifiers: event.modifierFlags) }
+            return false
+        }
+        if secureWarned { // 安全輸入放掉了：提示還在畫面上就收掉
+            secureWarned = false
+            hint.orderOut(nil)
+        }
         if event.type == .flagsChanged { return handleFlags(event, client: client) }
         guard event.type == .keyDown else { return false }
+        // 安全輸入期間直接交還終端機的按鍵不列入診斷次數和時間。
+        ShellStats.shared.noteKey()
         rightShift.otherKey()
         leftShift.otherKey()
         toggleArmed = false // 交還 App 的快捷鍵與未對應的按鍵也算切換之後的操作
-        // 游標在送出後悄悄移動（沒通知的點選、同一位置的另一個欄位）：送鍵之前先讓引擎丟掉前文與提示，
-        // Tab 才不會插到別處，之後送出的字也不會接著舊的那段學習。
-        if snapshot?.composing != true, confirmedMoved(client) { dropContext(client) }
         // 用快捷鍵切換簡體字（#192）：設定開著（引擎回報 simplified_hotkey）時吃掉 ⌃⇧F11，跟選單的「輸出簡體字」同一條路：
         // 組字不動、游標旁提示「已切換為輸出簡體字／繁體字」，選單打勾跟著變。設定關閉或舊引擎時照一般快捷鍵交給 App。
         if KeyMapping.simplifiedHotkey(code: event.keyCode, modifiers: event.modifierFlags), session.simplifiedHotkey {
             simplifiedMenuAction(nil)
             return true
         }
-        syncCaps(event.modifierFlags.contains(.capsLock), client: client, showHint: false)
+        let caps = capsLock(event)
+        syncCaps(caps, client: client, showHint: false)
+        var modifiers = event.modifierFlags
+        var text = event.characters
+        if !caps, modifiers.contains(.capsLock) {
+            modifiers.remove(.capsLock)
+            if !modifiers.contains(.shift) { text = text?.lowercased() }
+        }
         // Ctrl＋標點打全形（#168）：注音模式、引擎回報 ctrl_punctuation 時交給引擎插進組字區，沒在組字時也一樣。
         // 引擎沒處理（設定剛關掉、模式不同步）就照下面的一般快捷鍵先送出組字再交給 App。
-        if let ctrl = KeyMapping.ctrlPunct(code: event.keyCode, modifiers: event.modifierFlags),
+        if let ctrl = KeyMapping.ctrlPunct(code: event.keyCode, modifiers: modifiers),
            session.ctrlPunct(key: ctrl), !capsMode, snapshot?.mode != "english" {
             confirmDocumentContext(client)
             if send(Request(type: "key", key: ctrl), to: client, characters: KeyMapping.ctrlPunctText[ctrl]) { return true }
@@ -183,21 +210,22 @@ final class LingxiInputController: IMKInputController {
             forgetDigit(client)
             return false
         }
-        guard let key = KeyMapping.key(code: event.keyCode, characters: event.characters,
-                                       modifiers: event.modifierFlags, vocabKeys: session.vocabKeys,
+        let digit = KeyMapping.previewDigit(code: event.keyCode, modifiers: modifiers)
+        if let digit, !queued.isProcessing, !rendering, queued.isEmpty, let selection = snapshot?.previewSelection(digit) {
+            return send(selection, to: client)
+        }
+        guard let key = KeyMapping.key(code: event.keyCode, characters: text,
+                                       modifiers: modifiers, vocabKeys: session.vocabKeys,
                                        styleShiftSpace: session.styleShiftSpace, capsLower: session.styleCapsLower) else {
             if !flushQueuedEnglish(to: client) { commitNow(client) }
-            // 快捷鍵與未對應的鍵到不了引擎；貼上等在 keydown 之後才改文字，事後核對看不出來，一律中斷。
-            if session.followHint { dropContext(client) }
             forgetDigit(client) // ⌘V 等快捷鍵之後游標前不一定還是數字（#337）
             return false
         }
         confirmDocumentContext(client)
         let characters = KeyMapping.text(for: key)
         // 英文模式下沒有組字時引擎交還字母，App 照 Caps Lock 收到大寫，與右 Shift 的英文模式同一條路。
-        return send(Request(type: "key", key: key, digitBefore: digitBefore(client, characters: characters),
-                            leftClass: leftClass(client, characters: characters, typed: event.characters)),
-                    to: client, characters: characters)
+        return send(Request(type: "key", key: key, digitBefore: digitBefore(client, characters: characters)),
+                    to: client, characters: characters, previewDigit: digit)
     }
 
     // 輸入法選單（選單列的輸入來源選單）：背景執行被關閉時固定顯示回去的入口，不只靠通知。
@@ -220,9 +248,16 @@ final class LingxiInputController: IMKInputController {
             let at = menu.items.firstIndex(where: \.isSeparatorItem) ?? menu.items.count
             menu.insertItem(item, at: at)
         }
-        menu.addItem(.separator())
+        if session.refused {
+            let item = NSMenuItem(title: session.kind.unavailable, action: nil, keyEquivalent: "")
+            item.isEnabled = false
+            menu.insertItem(item, at: 0)
+            menu.insertItem(.separator(), at: 1)
+        }
         ModelStatusMonitor.shared.refreshForMenu()
-        for title in ModelStatusMonitor.shared.labels {
+        let models = ModelStatusMonitor.shared.labels
+        if !models.isEmpty { menu.addItem(.separator()) }
+        for title in models {
             let item = NSMenuItem(title: title, action: nil, keyEquivalent: "")
             item.isEnabled = false
             menu.addItem(item)
@@ -289,6 +324,18 @@ final class LingxiInputController: IMKInputController {
         let started = ShellStats.shared.mark()
         defer { ShellStats.shared.noteStall("activate", since: started) }
         ShellStats.shared.noteActivate()
+        prepare(sender as? IMKTextInput)
+    }
+
+    /// 這個控制器做過 `prepare`。
+    private var prepared = false
+
+    /// 開始在一個輸入框打字前的準備：清掉狀態、確定是哪一種輸入法、固定鍵盤排列。平常由 activateServer 做；這個行程重新啟動後
+    /// （更新、當掉）使用者留在同一個輸入框時，App 那邊以為還啟用著，系統不再呼叫 activateServer，第一個按鍵直接進來
+    /// （macOS 27.2.1 實測），由 handle 補做一次。
+    private func prepare(_ client: IMKTextInput?) {
+        prepared = true
+        secureWarned = false
         floating.reset()
         compositionAnchor = nil
         dropQueued()
@@ -302,16 +349,37 @@ final class LingxiInputController: IMKInputController {
         pendingContext = nil
         lastCaret = nil
         session.reset()
+        session.use(.current)
+        kindWarned = false
         panel.orderOut(nil)
         // 從設定程式改完切換鍵回到 App 時，在背景先把新設定讀進快取；單按 Shift 不在主執行緒上問引擎（#148）。
         ModelStatusMonitor.shared.refresh()
-        (sender as? IMKTextInput)?.overrideKeyboard(withKeyboardNamed: "com.apple.keylayout.US")
+        client?.overrideKeyboard(withKeyboardNamed: "com.apple.keylayout.US")
     }
 
     override func deactivateServer(_ sender: Any!) {
         let started = ShellStats.shared.mark()
         defer { ShellStats.shared.noteStall("deactivate", since: started) }
         ShellStats.shared.noteDeactivate()
+        leave(sender as? IMKTextInput)
+    }
+
+    /// 系統通知目前的輸入模式：每次切過來在 activateServer 之後，以及在同一套的幾種輸入法之間切換時。
+    /// 這個行程重新啟動後留在同一個輸入框時沒有通知，見 InputKind.current。
+    override func setValue(_ value: Any!, forTag tag: Int, client sender: Any!) {
+        if tag == Int(kTextServiceInputModePropertyTag), let mode = value as? String, let kind = InputKind(mode: mode) {
+            InputKind.note(kind)
+            if kind != session.kind {
+                leave(sender as? IMKTextInput)
+                session.use(kind)
+                kindWarned = false
+            }
+        }
+        super.setValue(value, forTag: tag, client: sender)
+    }
+
+    /// 送出組字，忘掉這個欄位的狀態。
+    private func leave(_ client: IMKTextInput?) {
         dropQueued()
         capsMode = false
         capsViaMode = false
@@ -319,7 +387,7 @@ final class LingxiInputController: IMKInputController {
         rightShift.reset()
         leftShift.reset()
         hint.orderOut(nil)
-        if let client = sender as? IMKTextInput { commitNow(client) }
+        if let client { commitNow(client) }
         floating.reset()
         dropQueued() // callbacks from the old client must not survive focus loss
         pendingContext = nil
@@ -336,8 +404,6 @@ final class LingxiInputController: IMKInputController {
         defer { ShellStats.shared.noteStall("commit", since: started) }
         toggleArmed = false // 點到別處等由系統結束組字的時機；沒有組字時也不再放回注音
         guard let client = sender as? IMKTextInput else { return }
-        // 有些 App 插字後立刻呼叫這裡，游標和前面的文字沒變就不中斷。
-        if snapshot?.composing != true, confirmedMoved(client) { dropContext(client) }
         forgetDigit(client) // 點到別處：游標不一定還在剛打的數字後面（#337）；組字中由下面的送出清掉
         let composing = snapshot?.composing == true && queued.isEmpty && !queued.isProcessing
         let shown = shownMarked?.text.string
@@ -356,7 +422,7 @@ final class LingxiInputController: IMKInputController {
             shownMarked = nil // App 已經把組字留成文字，App 裡沒有組字了
             let field = floating.sticky && !wasSticky
             ShellStats.shared.noteFloating(bundle: client.bundleIdentifier(), field: field)
-            NSLog("0c: the app ended the composition; showing it in the panel%@", field ? " (field switched to floating)" : "")
+            Product.log("the app ended the composition; showing it in the panel%@", field ? " (field switched to floating)" : "")
             if let snapshot, !rendering { showPanel(snapshot, client: client) }
         case .commit:
             commitNow(client)
@@ -374,13 +440,9 @@ final class LingxiInputController: IMKInputController {
         toggleArmed = false
         guard !bypassSecureInput(client), snapshot?.composing == true || !queued.isEmpty else { return }
         _ = send(Request(type: "commit"), to: client)
-        hintPending = nil // 失焦、快捷鍵、點到別處帶出的送出：游標馬上要離開，不提示
     }
 
-    override func hidePalettes() {
-        if hintMonitor != nil, let client = client() { dropContext(client) } // 提示看不見了，Tab 不能再接受它
-        panel.orderOut(nil)
-    }
+    override func hidePalettes() { panel.orderOut(nil) }
     override func inputControllerWillClose() {
         floating.reset()
         dropQueued()
@@ -396,77 +458,13 @@ final class LingxiInputController: IMKInputController {
         guard !queued.isProcessing, queued.isEmpty, !rendering,
               snapshot?.composing != true, let pending = pendingContext else { return }
         pendingContext = nil
-        guard session.isOpen,
-              CaretText.before(selection: client.selectedRange(), length: (pending.text as NSString).length,
-                               read: { client.attributedSubstring(from: $0)?.string }) == pending.text
-        else { return }
-        _ = try? session.handle(Request(type: "context", on: true, contextID: pending.id))
-    }
-
-    /// 倉頡聯想（core/cangjie/association.md）：送出後下一輪主迴圈就確認並要提示，不等下一個按鍵。條件同
-    /// confirmDocumentContext；只有這裡帶 show_hint，下一鍵前的確認不帶，否則 Tab 會接受沒畫出來的提示。
-    // shortcut: 游標晚於下一輪主迴圈才更新的 App 沒有提示（pendingContext 留給下一鍵前的確認），要支援時改成延遲重試。
-    private func showFollowHint(_ client: IMKTextInput) {
-        guard !queued.isProcessing, queued.isEmpty, !rendering, snapshot?.composing != true,
-              !bypassSecureInput(client), let pending = pendingContext, pending.id == hintPending, session.isOpen
-        else { return }
-        let caret = client.selectedRange()
-        guard textBefore(caret, matching: pending.text, client) else { return }
-        pendingContext = nil
-        let request = Request(type: "context", on: true, contextID: pending.id, showHint: true)
-        guard let next = try? queued.perform({ try session.handle(request) }) else { return }
-        confirmed = (pending.text, caret)
-        guard next.suggestion?.isEmpty == false else { return }
-        snapshot = next
-        showPanel(next, client: client)
-        hintMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown, .otherMouseDown]) {
-            [weak self] _ in self?.hintClicked()
-        }
-    }
-
-    /// 提示看得到時在 App 裡按下滑鼠：同一個欄位裡點別處 IMKit 不會通知，游標此刻還沒移動，直接中斷。
-    func hintClicked() {
-        guard hintMonitor != nil, let client = client() else { return }
-        dropContext(client)
-    }
-
-    private func endHint() {
-        guard let monitor = hintMonitor else { return }
-        hintMonitor = nil
-        NSEvent.removeMonitor(monitor)
-    }
-
-    private func textBefore(_ selection: NSRange, matching text: String, _ client: IMKTextInput) -> Bool {
-        CaretText.before(selection: selection, length: (text as NSString).length,
-                         read: { client.attributedSubstring(from: $0)?.string }) == text
-    }
-
-    /// 確認過的前文是否已不在游標前（游標移動、文字改了、讀不到）。沒有確認過時是 false。
-    private func confirmedMoved(_ client: IMKTextInput) -> Bool {
-        guard let confirmed, !bypassSecureInput(client) else { return false }
-        let selection = client.selectedRange()
-        return selection != confirmed.caret || !textBefore(selection, matching: confirmed.text, client)
-    }
-
-    /// 讓引擎丟掉已確認的前文與聯想提示（context on:false）。其他請求與 render 自己會處理提示，
-    /// 這裡給到不了引擎、或引擎看不出來的情況。
-    private func dropContext(_ client: IMKTextInput) {
-        if hintMonitor != nil {
-            endHint()
-            panel.orderOut(nil)
-        }
-        guard !queued.isProcessing, queued.isEmpty, !rendering, !bypassSecureInput(client) else { return }
-        confirmed = nil
         guard session.isOpen else { return }
-        _ = try? queued.perform { try session.handle(Request(type: "context", on: false)) }
-    }
-
-    /// 游標前一個字的類別（自動加空格跨越中英切換）：設定開著、沒在組字時，每個有字的按鍵都讀，英文模式也讀。
-    /// 引擎可能改由它送出「空格＋key」，所以 key 的文字和 App 原本會收到的不同時（某些 Caps Lock 寫法）不帶。
-    private func leftClass(_ client: IMKTextInput, characters: String?, typed: String?) -> String? {
-        guard let characters, characters == typed, session.contextEnabled, snapshot?.composing != true,
-              !queued.isProcessing, queued.isEmpty, !rendering, session.cjkLatinSpace else { return nil }
-        return CaretText.leftClass(selection: client.selectedRange(), read: { client.attributedSubstring(from: $0)?.string })
+        let confirmed = CaretText.before(selection: client.selectedRange(), length: (pending.text as NSString).length,
+                                         read: { client.attributedSubstring(from: $0)?.string }) == pending.text
+        if confirmed { pendingContext = (0, pending.text) }
+        if confirmed == (pending.id != 0) {
+            _ = try? session.handle(Request(type: "context", on: confirmed, contextID: pending.id))
+        }
     }
 
     /// 游標前一個字是不是阿拉伯數字（#337）：沒在組字時有字的按鍵（可能開始組字）才讀，只把是／不是交給引擎，不送、不記那個字。
@@ -482,6 +480,7 @@ final class LingxiInputController: IMKInputController {
     }
 
     private func dropQueued() {
+        awaitingCapsRelease = false
         retry?.invalidate()
         retry = nil
         if !queued.isEmpty { capsMode = false; capsViaMode = false }
@@ -501,7 +500,7 @@ final class LingxiInputController: IMKInputController {
         pendingContext = nil
         lastCaret = nil
         panel.orderOut(nil)
-        hint.orderOut(nil)
+        if !secureWarned { hint.orderOut(nil) } // 接著打的鍵不能把安全輸入的提示收掉
         let text = snapshot?.text ?? ""
         snapshot = nil
         session.reset()
@@ -511,6 +510,22 @@ final class LingxiInputController: IMKInputController {
             rendering = false
         }
         return true
+    }
+
+    // 安全輸入的提示，每次切過來、或中間恢復過之後，只在第一個原樣交給 App 的鍵出現一次。
+    private var secureWarned = false
+
+    /// 終端機裡安全輸入開著，這個鍵原樣交給 App（bypassSecureInput）。不看是哪個鍵，也不讀 App 的文字，只問游標位置。
+    /// 只記提示出現的次數，不逐鍵計數：這時打的可能是密碼，次數會洩漏長度。
+    private func explainSecureInput(_ client: IMKTextInput, modifiers: NSEvent.ModifierFlags) {
+        guard modifiers.intersection([.command, .control, .option]).isEmpty else { return } // 快捷鍵本來就交給 App
+        // 第一次事件可能還查不到客戶端，等能辨識時才判斷是否提示。
+        guard !secureWarned, let bundle = client.bundleIdentifier() else { return }
+        secureWarned = true
+        guard !SecureInputPolicy.entryEnabled(bundle) else { return }
+        hint.level = panel.level
+        hint.showHint(SecureInputPolicy.notice, at: caretRect(client), for: 3)
+        ShellStats.shared.noteSecureInputNotice()
     }
 
     // 引擎啟動中：每 50ms 檢查一次，連上後依序重送；5 秒內都沒起來就放棄（按鍵遺失，記錄原因）。
@@ -527,21 +542,33 @@ final class LingxiInputController: IMKInputController {
                 self.retry = nil
                 self.replay(client)
             } else if ProcessInfo.processInfo.systemUptime - started > 5 {
-                NSLog("0c: engine did not start; dropped %d queued keys", self.queued.count)
+                Product.log("engine did not start; dropped %d queued keys", self.queued.count)
                 self.dropQueued()
             }
         }
     }
 
+    // 開不了這一種輸入法的提示，每次切過來只出現一次。
+    private var kindWarned = false
+
+    private func warnUnavailable(_ client: IMKTextInput) {
+        guard !kindWarned else { return }
+        kindWarned = true
+        hint.level = panel.level
+        hint.showHint(session.kind.unavailable, at: caretRect(client), for: session.kind.needsTable ? 3 : 1.6) // 沒有碼表的那句較長
+    }
+
     private func replay(_ client: IMKTextInput) {
         guard !queued.isProcessing, !bypassSecureInput(client) else { return }
-        NSLog("0c: replay started (%d requests)", queued.count)
-        defer { NSLog("0c: replay ended (%d pending requests)", queued.count) }
+        Product.log("replay started (%d requests)", queued.count)
+        defer { Product.log("replay ended (%d pending requests)", queued.count) }
         do {
             try queued.drain { item in
                 guard !bypassSecureInput(client) else { return }
                 let generation = queued.cancellationGeneration
-                let next = try session.handle(item.request)
+                // 前面的按鍵可能剛開啟、翻頁或收起預覽。依上一筆回覆選字，沒有對應項目就送原鍵。
+                let selection = item.previewDigit.flatMap { snapshot?.previewSelection($0) }
+                let next = try session.handle(selection ?? item.request)
                 render(next, to: client)
                 guard queued.cancellationGeneration == generation, !queued.isEmpty, !bypassSecureInput(client) else { return }
                 if !next.handled, let characters = item.characters, !characters.isEmpty {
@@ -551,8 +578,15 @@ final class LingxiInputController: IMKInputController {
             }
         } catch EngineError.starting {
             scheduleReplay(client)
+        } catch EngineError.kindUnavailable {
+            // 引擎啟動完才知道開不了：暫存的按鍵照原本的字交給 App。
+            let text = queued.characters
+            _ = fail(EngineError.kindUnavailable, client: client)
+            rendering = true
+            if !text.isEmpty { client.insertText(text, replacementRange: replacement) }
+            rendering = false
         } catch {
-            NSLog("0c: replay failed (%@)", String(describing: error))
+            Product.log("replay failed (%@)", String(describing: error))
             dropQueued()
         }
     }
@@ -597,10 +631,10 @@ final class LingxiInputController: IMKInputController {
         return true
     }
 
-    private func enqueue(_ request: Request, characters: String?, client: IMKTextInput) {
+    private func enqueue(_ request: Request, characters: String?, client: IMKTextInput, previewDigit: String? = nil) {
         let wasEmpty = queued.isEmpty
-        queued.append(request, characters: characters)
-        if wasEmpty { NSLog("0c: requests queued") }
+        queued.append(request, characters: characters, previewDigit: previewDigit)
+        if wasEmpty { Product.log("requests queued") }
         if !queued.isProcessing && !rendering { scheduleReplay(client) }
     }
 
@@ -611,7 +645,7 @@ final class LingxiInputController: IMKInputController {
     }
 
     @discardableResult
-    private func send(_ request: Request, to client: IMKTextInput, characters: String? = nil) -> Bool {
+    private func send(_ request: Request, to client: IMKTextInput, characters: String? = nil, previewDigit: String? = nil) -> Bool {
         if request.type != "toggle" { toggleArmed = false }
         guard !bypassSecureInput(client) else { return false }
         // Enter 只送出英文單字、不交給 App（#235）：排隊中也照順序交給引擎，不先送出再放行。
@@ -627,7 +661,7 @@ final class LingxiInputController: IMKInputController {
             if request.type == "key", characters == nil,
                queued.canPassNamedKey(composing: snapshot?.composing == true) { return false }
             // 前面還有暫存的按鍵：排在後面，保持順序。
-            enqueue(request, characters: characters, client: client)
+            enqueue(request, characters: characters, client: client, previewDigit: previewDigit)
             return true
         }
         defer {
@@ -644,8 +678,7 @@ final class LingxiInputController: IMKInputController {
         // 引擎還沒起來就照冷啟動暫存。舊 session 裡沒有畫面上的東西，這個鍵也沒被處理過，不會重複提交；
         // 英文模式在新 session 先還原。沒這樣做時這個鍵原樣交給 App：句首的「5」加空白變成「5 」，↓ 也開不了候選。
         // 組字中斷線照下面的通則：畫面上的組字保留成文字、按鍵交還 App。
-        // session 也可能已在別處丟掉（dropContext 等用 try? 送的請求碰到重啟），那時照保留的快照先還原英文模式。
-        var restoreMode = session.isOpen || snapshot?.composing == true ? nil : englishRestore
+        var restoreMode: Request?
         var reopened = false
         while true {
             do {
@@ -656,26 +689,21 @@ final class LingxiInputController: IMKInputController {
                 return try perform(request)
             } catch EngineError.disconnected where !reopened && snapshot?.composing != true {
                 reopened = true
-                restoreMode = englishRestore
-                NSLog("0c: engine restarted; reconnecting")
+                // Caps Lock 帶來的英文（#219）用 caps_lock 還原，關掉 Caps Lock 才會回到開啟前的模式。
+                if snapshot?.capsEnglish == true { restoreMode = Request(type: "caps_lock", on: true) }
+                else if snapshot?.mode == "english" { restoreMode = Request(type: "mode", on: true) }
+                Product.log("engine restarted; reconnecting")
             } catch EngineError.starting {
                 if let mode = restoreMode { enqueue(mode, characters: nil, client: client) }
                 // 沒有組字、也沒有排隊中的按鍵時，Enter、Backspace、方向鍵這類具名鍵引擎一定不處理：
                 // 直接交還 App 照常執行（例如選取文字後按刪除），不暫存、不吞掉。
                 if request.type == "key", characters == nil, snapshot?.composing != true { return false }
-                enqueue(request, characters: characters, client: client)
+                enqueue(request, characters: characters, client: client, previewDigit: previewDigit)
                 return true
             } catch {
                 return fail(error, client: client)
             }
         }
-    }
-
-    /// 新 session 要先送的還原請求；保留的快照不是英文模式時 nil。
-    /// Caps Lock 帶來的英文（#219）用 caps_lock 還原，關掉 Caps Lock 才會回到開啟前的模式。
-    private var englishRestore: Request? {
-        if snapshot?.capsEnglish == true { return Request(type: "caps_lock", on: true) }
-        return snapshot?.mode == "english" ? Request(type: "mode", on: true) : nil
     }
 
     /// App 裡的組字只是候選窗開著時的佔位（#283），不是引擎的文字：結束時拿掉，不能當成文字送出。
@@ -708,7 +736,11 @@ final class LingxiInputController: IMKInputController {
         rendering = false
         // A callback during the fallback must not resurrect old requests.
         dropQueued()
-        NSLog("0c: engine unavailable (%@)", String(describing: error))
+        if case EngineError.kindUnavailable = error {
+            warnUnavailable(client)
+            return false
+        }
+        Product.log("engine unavailable (%@)", String(describing: error))
         return false
     }
 
@@ -745,10 +777,9 @@ final class LingxiInputController: IMKInputController {
         let wasComposing = snapshot?.composing == true
         snapshot = next
         EngineSession.note(next) // 「輸出簡體字」在別處切換後跟上（#169）
-        if !next.text.isEmpty { confirmed = nil } // 開始組字（第一鍵之前已核對過）
         if next.bell == true {
             NSSound.beep() // 打錯注音時提示（#300）：系統的提示音（NSBeep），照使用者的音效設定
-            NSLog("0c: bell")
+            Product.log("bell")
         }
         if !wasComposing, next.composing {
             var line: NSRect?, caret: Int?
@@ -762,7 +793,6 @@ final class LingxiInputController: IMKInputController {
         let now = ProcessInfo.processInfo.systemUptime
         if let commit = next.commit, !commit.isEmpty {
             shownMarked = nil // insertText 取代了 App 裡的組字
-            confirmed = nil // 新的送出另外確認
             var range = leftoverRange(client) ?? replacement
             // 浮動組字送出一個字（#84）：App 裡沒有組字時，Chromium 把只有一個 UTF-16 單位的文字當成這個按鍵打出的字元，
             // 跟在原本的按鍵後面送給網頁；網頁攔下那個鍵（搜尋框按 Enter 開啟結果時 preventDefault）字就不見了。
@@ -782,10 +812,6 @@ final class LingxiInputController: IMKInputController {
             floating.caretAfterInsert(start.map { $0 + (commit as NSString).length })
             guard queued.cancellationGeneration == generation else { return }
             pendingContext = session.contextEnabled ? next.contextID.map { ($0, commit) } : nil
-            hintPending = session.followHint ? pendingContext?.id : nil
-            if hintPending != nil {
-                DispatchQueue.main.async { [weak self] in self?.showFollowHint(client) }
-            }
         } else if !next.composing, let range = leftoverRange(client) {
             // 救回的組字被取消（Esc、刪光）：App 留下的殘字也一起刪掉。
             queued.present { client.insertText("", replacementRange: range) }
@@ -850,7 +876,7 @@ final class LingxiInputController: IMKInputController {
         let range = FloatingComposition.leftoverRange(leftover, selection: client.selectedRange()) {
             client.attributedSubstring(from: $0)?.string
         }
-        if range == nil { NSLog("0c: the text the app kept from the composition is no longer before the caret; leaving it") }
+        if range == nil { Product.log("the text the app kept from the composition is no longer before the caret; leaving it") }
         return range
     }
 }

@@ -2,8 +2,6 @@ package session
 
 import (
 	"github.com/0c-biggo/0c-ime/core/decode"
-	"github.com/0c-biggo/0c-ime/core/follow"
-	"github.com/0c-biggo/0c-ime/core/layout"
 	"github.com/0c-biggo/0c-ime/core/lm"
 	"github.com/0c-biggo/0c-ime/core/personal"
 	"github.com/0c-biggo/0c-ime/core/proto"
@@ -16,13 +14,9 @@ import (
 func (s *Session) clearDocumentContext() {
 	s.documentLeft = ""
 	s.pendingLeft = ""
-	s.recentText = ""
-	s.pendingRecent = ""
-	s.lastSent = ""
-	s.pendingSent = ""
+	s.neuralLeft = ""
+	s.pendingNeural = ""
 	s.pendingContextID = 0
-	s.pendingQuiet = false
-	s.followHint = ""
 }
 func (s *Session) contextLeft(start int) string {
 	if start == 0 && !s.private && !s.paused && s.documentLeft != "" {
@@ -48,55 +42,19 @@ func (s *Session) confirmDocumentContext(r proto.Request) {
 		return
 	}
 	s.documentLeft = s.pendingLeft
-	s.recentText = s.pendingRecent
-	s.lastSent = s.pendingSent
-	quiet := s.pendingQuiet
+	s.neuralLeft = s.pendingNeural
 	s.pendingLeft = ""
-	s.pendingRecent = ""
-	s.pendingSent = ""
+	s.pendingNeural = ""
 	s.pendingContextID = 0
-	s.pendingQuiet = false
-	// 聯想只在外殼確認剛送出的字就在游標前時提示；這次送出已經提示過碼的不再蓋掉它。
-	if r.ShowHint && !quiet && s.cand == nil && s.follows() {
-		rest, matched := follow.Complete(s.model.Vocab.EachHan, s.model.LastUsed, s.recentText)
-		if !matched {
-			prob, pairs := s.model.Follow()
-			rest = follow.Predict(s.model.LM.(follow.Words), prob, pairs, s.recentText, false)
-		}
-		s.followHint = rest
-	}
 }
 
-// follows 回報是否在送出後提示聯想。
-func (s *Session) follows() bool { return s.CangjieFollow && s.layout == layout.Cangjie }
-
-// learnCangjie 在倉頡送出 sent 時學習（reset 之前呼叫），recent 是 recentCommit(sent)。上一次送出經外殼確認就在游標前、
-// 兩次又都是最多 follow.MaxText 個漢字時，記成一組配對；送出的文字沒有分詞，所以配對就是相鄰的兩次送出。
-func (s *Session) learnCangjie(sent, recent string) {
-	s.lastLearn = nil
-	if !s.follows() || recent == "" || s.localBlocked || s.learningCleared || s.NoLearning {
-		return // 私密欄位、暫停學習與英文模式的 recent 是空的
-	}
-	left, word := s.lastSent, sent
-	if !pairable(left) || !pairable(word) {
-		left = ""
-	}
-	s.lastLearn = s.model.Undoable(func() { s.model.LearnSend(left, word, recent) })
-}
-
-func pairable(w string) bool { return allHan(w) && utf8.RuneCountInString(w) <= follow.MaxText }
-
-// recentCommit 在 reset 前計算待確認的最近送出文字：沿用同一個確認握手，評分器宣告需要前文或倉頡聯想開著
-// （神經選字關著時也要），外殼支援確認且非私人／暫停／英數時保留。評分器只看得到 neuralContext 截過的尾端。
-func (s *Session) recentCommit(text string) string {
-	n := min(s.Rerank.ContextRunes, rerank.MaxContextRunes)
-	if s.follows() {
-		n = rerank.MaxContextRunes
-	}
-	if n <= 0 || text == "" || !s.documentEnabled || s.private || s.paused || s.english {
+// neuralCommitContext 在 reset 前計算待確認的神經前文：沿用同一個確認握手，
+// 只在評分器宣告需要前文、外殼支援確認且非私人／暫停／英數時保留。
+func (s *Session) neuralCommitContext(text string) string {
+	if s.Rerank.ContextRunes <= 0 || text == "" || !s.documentEnabled || s.private || s.paused || s.english {
 		return ""
 	}
-	return lastRunes(s.recentText+text, n)
+	return lastRunes(s.neuralLeft+text, min(s.Rerank.ContextRunes, rerank.MaxContextRunes))
 }
 
 // neuralContext 是送給評分器的已確認前文；任何保護狀態都回空字串。
@@ -104,7 +62,7 @@ func (s *Session) neuralContext() string {
 	if s.Rerank.ContextRunes <= 0 || !s.documentEnabled || s.private || s.paused || s.english {
 		return ""
 	}
-	return lastRunes(s.recentText, min(s.Rerank.ContextRunes, rerank.MaxContextRunes))
+	return lastRunes(s.neuralLeft, min(s.Rerank.ContextRunes, rerank.MaxContextRunes))
 }
 
 func lastRunes(text string, n int) string {

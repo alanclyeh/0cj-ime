@@ -15,6 +15,7 @@ use windows::Win32::System::SystemServices::DLL_PROCESS_ATTACH;
 use windows_core::{ComObject, Interface, BOOL, GUID, HRESULT};
 
 mod candidate;
+mod caps;
 mod caret;
 mod click;
 mod context;
@@ -25,6 +26,7 @@ mod factory;
 mod guids;
 mod ipc;
 mod keys;
+mod kind;
 mod langbar;
 mod layout;
 mod log;
@@ -103,7 +105,7 @@ pub extern "system" fn DllGetClassObject(rclsid: *const GUID, riid: *const GUID,
             return E_POINTER;
         }
         *ppv = std::ptr::null_mut();
-        if *rclsid != guids::CLSID_ZUIN {
+        if *rclsid != guids::CLSID_TIP {
             return CLASS_E_CLASSNOTAVAILABLE;
         }
         let factory: windows_core::IUnknown = ComObject::new(factory::ClassFactory::new()).into_interface();

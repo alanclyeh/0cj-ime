@@ -5,9 +5,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-typedef enum { ZC_STANDARD, ZC_ETEN, ZC_HSU, ZC_PINYIN, ZC_XIAOHE, ZC_CANGJIE } zc_layout;
-// 用字母打拼音的排列，同 Go 的 layout.PinyinFamily。
-static inline bool zc_pinyin_family(zc_layout layout) { return layout==ZC_PINYIN || layout==ZC_XIAOHE; }
+typedef enum { ZC_STANDARD, ZC_ETEN, ZC_HSU, ZC_PINYIN, ZC_XIAOHE } zc_layout;
 typedef enum { ZC_NONE, ZC_INITIAL, ZC_MEDIAL, ZC_FINAL, ZC_TONE } zc_class;
 
 // 三個注音符號（各 3 bytes）、聲調（2 bytes）與結尾 NUL。
@@ -29,7 +27,8 @@ bool zc_valid(const zc_syllable *s);
 bool zc_legal(const zc_syllable *s);
 bool zc_legal_prefix(const zc_syllable *s);
 
-uint16_t zc_standard_symbol(char key);
+// 標準與倚天的一鍵一符號對照。其他排列或非注音鍵回傳 0。
+uint16_t zc_fixed_symbol(zc_layout layout, uint32_t key);
 // 許氏同鍵的兩個讀音，預設讀音在前。沒有歧義時不寫 out。
 bool zc_readings(zc_layout layout, const zc_syllable *s, zc_syllable out[2]);
 typedef struct {

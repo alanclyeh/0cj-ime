@@ -13,7 +13,6 @@ import (
 	"unicode/utf16"
 	"unicode/utf8"
 
-	"github.com/0c-biggo/0c-ime/core/cangjie"
 	"github.com/0c-biggo/0c-ime/core/decode"
 	"github.com/0c-biggo/0c-ime/core/english"
 	"github.com/0c-biggo/0c-ime/core/fuzzy"
@@ -41,8 +40,8 @@ type candState struct {
 	pending       bool            // 選取後消耗尚未完成的注音；取消時保留
 	raw           bool            // 一音節漢字候選的最後一項是原樣注音
 	matched       []string        // 與 items 等長（或 nil）：近音候選在詞庫中的讀音，原音為空字串
-	notes         []string        // 與 items 等長（或 nil）：倉頡查碼時附在候選旁的碼
 	labels        []string        // 開啟候選時算一次的顯示原因；不隨反白或翻頁改變
+	preview       bool            // 組字時自動顯示，尚未進入一般選字
 	english       bool            // 英文模式的自動補字候選
 	mixed         bool            // 尚未定案的中英按鍵候選，保留原始按鍵
 	keyLiterals   map[int]string  // candidate index → original physical keys for a phonetic span
@@ -135,6 +134,7 @@ type Session struct {
 	EnglishContext        bool // 由宿主設定（APP#33，手機）：字面英文詞後面的中文不從句首算（english_context.go）；零值照舊
 	EmojiShortcut         string
 	EmojiEqualsFirst      bool
+	AutoCandidates        bool // 組字時預覽候選，Shift＋數字選字（#156）
 	CandidateColumns      int
 	CandidateBeforeCursor bool // 由宿主設定；零值維持游標後方選字
 	displayColumns        int
@@ -159,19 +159,9 @@ type Session struct {
 	// 不收這個聲調，注音停在暫存等使用者修改，快照的 Bell 要外殼提示（tone_check.go）。中英混打與聲調選填時不作用。
 	// 零值時行為與沒有此功能時相同：沒有字的音節照舊原樣留下（#109）。
 	ZhuyinErrorHint bool
-	// CangjieGuess 由宿主依「打錯碼時猜字」設定：倉頡碼看得出打錯時列出改一鍵就能打出的字（cangjie.go）。
-	CangjieGuess bool
-	// CangjieFollow 由宿主依「顯示中文補全提示」設定：倉頡字送出、外殼確認並表明會顯示（ShowHint）後，有把握時在快照的
-	// suggestion 提示接下來的字詞，Tab 接受、Esc 關閉，其他請求一律先收掉提示（cangjie.go）。零值時行為與沒有此功能時相同。
-	CangjieFollow bool
-	followHint    string       // 畫面上的聯想；只在下一個請求之前有效
-	pendingQuiet  bool         // 待確認的這次送出已經提示過碼，不再聯想
-	codeShown     bool         // 這次組字提示過碼（cangjieNotice）
-	toneRefused   *refusedTone // 這次請求擋下的聲調（#300）；下一個請求開始時移到 toneRetry
-	toneRetry     *refusedTone // 上一個請求擋下的聲調：這次在同一處再按同一個聲調就照舊收下
-	bell          bool         // 這次請求擋下了按鍵：快照的 Bell，送出後清掉
-	// HideRare 由宿主依「隱藏罕用字」設定：倉頡先不列罕用字，按 Tab 展開。
-	HideRare bool
+	toneRefused     *refusedTone // 這次請求擋下的聲調（#300）；下一個請求開始時移到 toneRetry
+	toneRetry       *refusedTone // 上一個請求擋下的聲調：這次在同一處再按同一個聲調就照舊收下
+	bell            bool         // 這次請求擋下了按鍵：快照的 Bell，送出後清掉
 	// DocumentContextOff 由宿主依使用者設定：外殼送來的前文確認一律忽略，不以前文選字。
 	DocumentContextOff bool
 	// SpaceInsertsSpace 由宿主依使用者設定（關閉「空白鍵選字」）：注音打完後空白插入半形空白、↓ 選字，
@@ -194,6 +184,8 @@ type Session struct {
 	// （含未按 Shift 的 [ ] ' \）都打鍵帽上的半形字元（all_symbols.go），全形標點用 Ctrl＋符號。開著時 ShiftSymbolHalfwidth
 	// 不起作用。零值時行為與沒有此功能時相同。
 	AllSymbolsHalfwidth bool
+	// #145：指定標點鍵照鍵帽打半形，不改變其他鍵、Ctrl 或聲調選填的規則。
+	HalfwidthBackslash, HalfwidthUnderscore, HalfwidthDoubleQuote bool
 	// CJKLatinSpace 由宿主依「中英文之間自動加空格」設定（#273，預設關）：送出時在同一次送出的文字裡，漢字與英文字母
 	// 直接相連的地方補一個半形空格（cjk_latin_space.go）。組字區照打的顯示；學習、前文與簡體對照都用補空格前的文字，
 	// 送給外殼的 Commit 是補過的（外殼核對前文時比對的就是它）。私人欄位不補。零值時不補。
@@ -229,12 +221,9 @@ type Session struct {
 	pendingLeft        string
 	predictions        []string // 剛列出的聯想詞；只在下一個請求之前有效（predict.go）
 	predictedLeft      string   // predictions 接在哪個前詞之後；開頭詞是句首
-	recentText         string   // 外殼確認後的自身提交文字（最多 rerank.MaxContextRunes 字），給需要前文的評分器與倉頡聯想
-	lastSent           string   // recentText 最後一次送出的那一段，下一次倉頡送出跟它配成一組（learnCangjie）
-	pendingRecent      string
-	pendingSent        string                 // 待確認的 lastSent
+	neuralLeft         string   // 外殼確認後的自身提交文字（最多 rerank.MaxContextRunes 字），只給宣告需要前文的評分器
+	pendingNeural      string
 	digitLeft          bool                   // 游標前一個字是阿拉伯數字（#337，digit_before.go）；只在記憶體
-	leftClass          string                 // 游標前一個字的類別（proto.Request.LeftClass）；空字串是不知道
 	rerankCache        map[string]rerankEntry // 分段神經決策快取；提交／取消時清空
 	rerankMemo         map[int]segMemo        // 段級輸入摘要：輸入全同的段整段跳過（含 N-best）；提交／取消時清空
 	rerankMemoHits     int                    // rerankMemo 命中次數，只給測試確認打字時真的命中
@@ -269,15 +258,6 @@ type Session struct {
 	nineKeys []string
 	// pyKeys 是漢語拼音鍵盤（pinyin.go，#324）還沒收成音節的拼音字母與隔音符號 '。
 	pyKeys string
-	// cjCode 是倉頡鍵盤（cangjie.go）打到一半的碼，它的字放在 cand。
-	cjCode string
-	// cjRare 是這個碼收起來的罕用字，按 Tab 才接到 cand 後面（HideRare）。
-	cjRare []string
-	// cjTyped 是看得出打錯時照打的鍵，含不收的鍵，猜字用；空字串表示不猜。
-	cjTyped string
-	// 查碼（cangjie_lookup.go）打到一半的注音，以及打完聲調的讀音。cjCode 是 cangjieLookup 時才有意義。
-	cjComp    zhuyin.Composer
-	cjReading zhuyin.Syllable
 	// spTone 是雙拼逐字轉換剛收成的音節（pinyin.go）：緊接著的 1–5 替它標聲調，之後任何請求都清掉。
 	spTone     shuangpinTone
 	nine       map[int][]zhuyin.Syllable
@@ -353,15 +333,18 @@ func (s *Session) SetLayout(l layout.Layout) {
 	s.layout = l
 }
 
-// mixedInput：中英混打對「哪些數字、標點是注音鍵」的判斷依標準排列寫成，其他排列先停用（#83）；
+// mixedInput：中英混打的判斷以注音字符為準（layout.Symbol 的符號與類別），不對應鍵位表，
+// 所以一鍵一個符號的標準排列與倚天 41 鍵都能用（#158）；許氏、拼音、雙拼的字母另有用途，仍停用。
 // 使用者的設定保留，切回標準排列就照舊。
 func (s *Session) mixedInput() bool {
-	return mixedInputActive(s.MixedInput && (!s.toneless() || s.MixedWithToneless), s.layout == layout.Standard) // 聲調選填與混打預設二選一（#150）
+	return mixedInputActive(s.MixedInput && (!s.toneless() || s.MixedWithToneless), mixedLayout(s.layout)) // 聲調選填與混打預設二選一（#150）
 }
 
-func mixedInputActive(on, standardLayout bool) bool { return on && standardLayout }
+func mixedInputActive(on, mixedLayout bool) bool { return on && mixedLayout }
 
-// emojiEquals：= 開 Emoji 選單；排列把 = 當注音鍵（倚天的 ㄦ）時停用，= 一律是注音（#83）。
+func mixedLayout(l layout.Layout) bool { return l == layout.Standard || l == layout.ETen }
+
+// emojiEquals：直接按 = 開 Emoji 選單。倚天的 = 是 ㄦ（#83），從符號表進入則由 symbolMenuKey 處理（#467）。
 func (s *Session) emojiEquals() bool {
 	_, phonetic := s.layout.Symbol('=')
 	return s.EmojiShortcut == "equals" && !phonetic
@@ -394,6 +377,10 @@ func (s *Session) Handle(r proto.Request) proto.Snapshot {
 		// 不能清掉下面這些只跟著按鍵的狀態（Shift 誤觸還原、Tab 修正的撤銷、加詞標示……）。
 		return s.View()
 	}
+	if s.cand != nil && s.cand.preview {
+		r = s.previewRequest(r)
+	}
+	preview := s.AutoCandidates && s.cand == nil && r.Type == proto.Key && (len(r.Key) == 1 || r.Key == proto.KeyBackspace)
 	s.paletteChanged = false
 	// 前文確認與欄數不是使用者操作；其他任何請求都表示切到英文後已有動作，不再還原注音。
 	stash := s.toggleStash
@@ -435,15 +422,8 @@ func (s *Session) Handle(r proto.Request) proto.Snapshot {
 			s.cand = nil // 不讓已開啟的個人英文候選、最近用過的符號跨入保護狀態。
 		}
 	}
-	var offered string // 這次請求之前畫面上的聯想；上面的私人欄位與暫停已經收掉
-	if r.Type != proto.Display {
-		offered, s.followHint = s.followHint, ""
-	}
 	if r.DigitBefore != nil && !s.composing() {
 		s.digitLeft = *r.DigitBefore // 外殼讀到的游標前一個字（#337）；組字中游標前是組字，不看
-	}
-	if !s.composing() {
-		s.leftClass = r.LeftClass // 組字中游標前是組字，沿用開始組字時的
 	}
 	s.model.SyncTime()
 	if r.Type != proto.Key {
@@ -462,12 +442,6 @@ func (s *Session) Handle(r proto.Request) proto.Snapshot {
 			s.displayColumns = r.Columns
 		}
 	case proto.Key:
-		if offered != "" && (r.Key == proto.KeyTab || r.Key == proto.KeyEscape) {
-			if r.Key == proto.KeyTab {
-				s.insertLiteral(offered) // 下面照倉頡選好的字直接送出
-			}
-			break
-		}
 		// 記下按鍵前畫面上可以接受的補全：還有未打完的注音或九宮格待定的鍵時沒有（這一鍵會先收完那個音節，
 		// 之後的補全使用者還沒看到，原本顯示的也已經不接在組字最後），句尾的 → 只接受記下的這個（#338）。
 		s.keySug, s.keySyls = suggest.Suggestion{}, len(s.syls)
@@ -562,7 +536,6 @@ func (s *Session) Handle(r proto.Request) proto.Snapshot {
 	case proto.UndoLearn:
 		handled = s.model.Restore(s.lastLearn)
 		s.lastLearn = nil
-		s.lastSent, s.pendingSent = "", "" // 撤掉的那次不再跟下一次配對
 	case proto.Forget:
 		s.model.Forget(r.Word)
 		s.lastLearn = nil
@@ -596,37 +569,21 @@ func (s *Session) Handle(r proto.Request) proto.Snapshot {
 	default:
 		handled = false
 	}
-	if r.Type == proto.Toggle || r.Type == proto.Mode || r.Type == proto.CapsLock || !handled && (r.Type == proto.Key || r.Type == proto.Backspace) {
+	if r.Type == proto.Toggle || r.Type == proto.Mode || r.Type == proto.CapsLock || !handled && r.Type == proto.Key {
 		s.clearDocumentContext()
 	}
 	s.noteDigitBefore(r, !handled && (r.Type == proto.Key || r.Type == proto.Backspace))
-	if done := s.cangjieDone(); s.paletteCommit || done {
+	if s.paletteCommit {
 		s.paletteCommit = false
 		s.refresh()
 		commit = s.snapshot().Text() // direct palette output is exact; no punctuation/model rewrite.
-		sent, recent, quiet := commit, "", s.codeShown
-		if done && r.Type != proto.Toggle && r.Type != proto.Mode && r.Type != proto.CapsLock {
-			// 倉頡逐字送出，每次都要接上前文。切換模式時送出的是英文模式留下的字，不算。
-			recent = s.recentCommit(sent)
-			s.learnCangjie(sent, recent) // 學的是轉簡體之前的繁體
-		}
 		commit = s.output(commit, commit, s.readingPins(commit))
 		s.reset()
-		if recent != "" {
-			s.pendingRecent, s.pendingSent = recent, sent
-			s.pendingContextID, s.pendingQuiet = uint64(s.rev+1), quiet
-		}
 	}
-	if !private && (s.CJKLatinSpace || s.CJKDigitSpace) {
-		if !handled && r.Type == proto.Key {
-			handled, commit = s.takeSpacedKey(r.Key, commit)
-		}
-		if commit != "" {
-			// #273：整個送出的字串一起補，含 Shift＋字母送出組字再打的字母（commit()+k）與符號表直接送出的組字，
-			// 同輸出簡體字；commit() 已用原文學過、記好前文。#365：「我的片語」選進來的內容照原樣，內部不補。
-			commit = spaceCommit(commit, s.CJKLatinSpace, s.CJKDigitSpace, s.verbatimTexts())
-			commit = s.spaceAfterLeft(commit)
-		}
+	if commit != "" && (s.CJKLatinSpace || s.CJKDigitSpace) && !private {
+		// #273：整個送出的字串一起補，含 Shift＋字母送出組字再打的字母（commit()+k）與符號表直接送出的組字，
+		// 同輸出簡體字；commit() 已用原文學過、記好前文。#365：「我的片語」選進來的內容照原樣，內部不補。
+		commit = spaceCommit(commit, s.CJKLatinSpace, s.CJKDigitSpace, s.verbatimTexts())
 	}
 	if !s.composing() {
 		s.verbatim = nil // 送出或取消之後：下一段組字裡手打的同樣文字照一般規則補
@@ -642,6 +599,9 @@ func (s *Session) Handle(r proto.Request) proto.Snapshot {
 	}
 	s.rev++
 	s.refreshEnglishCandidates()
+	if preview && handled {
+		s.previewCandidates()
+	}
 	snap := s.snapshot()
 	if hint := s.markHint(); hint != "" {
 		s.notices = append(s.notices, hint) // 標示中每個快照都附說明（#123；三平台調查都沒有，最容易拉開差距）
@@ -740,9 +700,6 @@ func (s *Session) key(k string) (handled bool, commit string) {
 	s.retypeLiteral = false
 	run := s.untonedRun // 聲調選填時連續打的注音鍵（#150）：只有緊接著的這一鍵能接續
 	s.untonedRun = nil
-	if s.cangjieKey(k) {
-		return true, ""
-	}
 	if consumed, commit := s.pinyinKey(k); consumed {
 		return true, commit // 漢語拼音鍵盤（#324）：字母、聲調、隔音符號；其他鍵之前未收的拼音已完成
 	}
@@ -1275,10 +1232,6 @@ func (s *Session) backspace() bool {
 		s.nineKeys = slices.Clip(s.nineKeys[:len(s.nineKeys)-1]) // 九宮格：刪最後一顆鍵
 		return true
 	}
-	if s.cangjiePending() {
-		s.eraseCangjie()
-		return true
-	}
 	if s.pinyinPending() {
 		s.pyKeys = s.pyKeys[:len(s.pyKeys)-1] // 漢語拼音：刪最後一個字母（#324）
 		return true
@@ -1394,6 +1347,9 @@ func (s *Session) signature() string {
 	b.WriteString(strconv.Quote(s.neuralContext()))
 	b.WriteByte('|')
 	b.WriteString(strconv.FormatBool(s.digitBefore()))
+	if s.mixed.raw != "" && s.loneToned() {
+		b.WriteString("|latin") // 混打暫存從無到有或刪光，單字要跟著重算（#380）
+	}
 	b.WriteByte('|')
 	b.WriteString(strconv.FormatFloat(s.Opt.DocumentContextWeight, 'g', -1, 64))
 	b.WriteByte('|')
@@ -1490,7 +1446,7 @@ func (s *Session) refreshSuggestion(force bool) {
 	if !force && s.NineSegment && len(s.nineSeg) > 0 || force && s.sug != nil {
 		return
 	}
-	if !s.english && s.mixed.raw == "" && s.cursor == len(s.syls) && s.comp.Empty() && s.cand == nil && !s.autoFuzzed() {
+	if !s.english && s.mixed.raw == "" && s.cursor == len(s.syls) && s.comp.Empty() && (s.cand == nil || s.cand.preview) && !s.autoFuzzed() {
 		// refresh 每鍵最多跑三次；輸入沒變就沿用上次的建議。
 		key := s.sugKey()
 		if key == s.sugPrevKey && !s.noCaches {
@@ -1594,6 +1550,10 @@ func (s *Session) openCandidates(length int) {
 		s.openSymbols(s.literalKeyAlternatives(alternatives, start, end-start), start, end-start, false)
 		return
 	}
+	s.openWordCandidates(length, pos, before)
+}
+
+func (s *Session) openWordCandidates(length, pos int, before bool) {
 	anchor := pos
 	if before {
 		anchor = pos + 1
@@ -1914,6 +1874,16 @@ func (s *Session) selectCandidate(id int) bool {
 	if s.cand == nil || id < 0 || id >= len(s.cand.items) {
 		return false
 	}
+	if s.cand.preview && (s.pinyinPending() || !s.comp.Empty()) {
+		// 選取時才完成沒打聲調的音節，保留畫面上的候選順序。
+		c := s.cand
+		s.cand = nil
+		start, length := c.span(id)
+		if !s.finishUntoned() || start+length > len(s.syls) {
+			return false
+		}
+		s.cand = c
+	}
 	if s.cand.english {
 		s.mixed.accepted = s.cand.items[id].Entry.Surface
 		s.cand = nil
@@ -2120,7 +2090,7 @@ func (s *Session) commit() string {
 	if learn && len(ev.Path) > 0 {
 		s.lastLearn = s.model.Undoable(func() { s.model.Learn(ev) })
 	}
-	// 英文學習跟著混打或英文模式自動補字走（#247）：許氏、倚天、聲調選填不支援混打，英文模式一樣要學得到。
+	// 英文學習跟著混打或英文模式自動補字走（#247）：許氏、聲調選填不支援混打，英文模式一樣要學得到。
 	if (s.mixedInput() || s.EnglishAutocomplete) && learn && !s.localBlocked {
 		s.model.LearnEnglish(s.contextualEnglish())
 	}
@@ -2130,14 +2100,14 @@ func (s *Session) commit() string {
 	shown := text
 	text = s.punctuate(text)
 	tail := s.committedTail()
-	neural := s.recentCommit(text)
+	neural := s.neuralCommitContext(text)
 	s.reset()
 	if tail != "" && text != "" {
 		s.pendingLeft = tail
 		s.pendingContextID = uint64(s.rev + 1)
 	}
 	if neural != "" {
-		s.pendingRecent = neural
+		s.pendingNeural = neural
 		s.pendingContextID = uint64(s.rev + 1)
 	}
 	return s.output(shown, text, pins) // 學習與前文都用上面的繁體
@@ -2251,7 +2221,6 @@ func (s *Session) reset() {
 	s.toneKeyDone = ""
 	s.toneRefused, s.toneRetry = nil, nil
 	s.clearDocumentContext()
-	s.codeShown = false
 	s.digitLeft = false
 	s.rerankCache = nil
 	s.rerankMemo = nil
@@ -2268,7 +2237,7 @@ func (s *Session) reset() {
 	s.merges, s.mergeSig, s.mergeSearch = nil, "", nil
 	s.keyNear, s.pendingKeys = nil, nil
 	s.nineKeys, s.nine, s.nineStaged = nil, nil, nil
-	s.pyKeys, s.cjCode, s.cjTyped = "", "", ""
+	s.pyKeys = ""
 	s.nineSeg, s.nineSearch, s.sylSearch = nil, nil, nil
 	s.literals = nil
 	s.pendingLiterals = nil
@@ -2291,12 +2260,6 @@ func (s *Session) snapshot() proto.Snapshot {
 	}
 	if s.pinyinPending() {
 		pending = s.pinyinPreview() // 漢語拼音：照打的字母（#324）；雙拼換成拼音
-	}
-	if s.cangjiePending() {
-		pending = cangjie.Radicals(s.cjCode)
-		if s.cjCode == cangjieLookup {
-			pending = s.lookupText()
-		}
 	}
 	split := pending != ""
 	// commitComposed 不照畫面送出的未打完注音（#322）：見 proto.Segment.Unfinished。
@@ -2387,14 +2350,11 @@ func (s *Session) snapshot() proto.Snapshot {
 			snap.Suggestion = s.sug.Replace + " → " + s.sug.Word
 			snap.SuggestionEdit = &proto.SuggestionEdit{Start: start, Length: len([]rune(s.sug.Replace)), Text: s.sug.Word}
 		}
-	} else if h := s.hint; h != nil && s.mixed.raw == "" && s.cursor == len(s.syls) && s.comp.Empty() && s.cand == nil {
+	} else if h := s.hint; h != nil && s.mixed.raw == "" && s.cursor == len(s.syls) && s.comp.Empty() && (s.cand == nil || s.cand.preview) {
 		// 神經次佳候選：與既有同音替換提示相同的呈現，按 Tab 才接受。
 		start := len([]rune(snap.Text())) - len([]rune(h.replace))
 		snap.Suggestion = h.replace + " → " + h.text
 		snap.SuggestionEdit = &proto.SuggestionEdit{Start: start, Length: len([]rune(h.replace)), Text: h.text}
-	}
-	if s.followHint != "" {
-		snap.Suggestion = s.followHint // 沒在組字，上面的提示都不會有
 	}
 	if s.cand != nil {
 		// 範圍跟著反白：混合清單反白單字時，外殼標示與標題都只指游標那個字（#161）。
@@ -2412,7 +2372,10 @@ func (s *Session) snapshot() proto.Snapshot {
 		if s.cand.symbols != "" {
 			cl.Title = s.symbolTitle()
 		}
-		if !s.cand.literal && !s.cand.mixed && cl.Length > 0 {
+		if s.cand.preview {
+			cl.Preview, cl.Highlight = true, -1
+			cl.Title = "Shift＋數字選字 · Esc 收起"
+		} else if !s.cand.literal && !s.cand.mixed && cl.Length > 0 {
 			cl.Title = "修改「" + s.candidateText() + "」"
 			if s.InputStyle.CandidateTab != "grid" {
 				cl.Title += " · Tab 切換詞長"
@@ -2421,7 +2384,7 @@ func (s *Session) snapshot() proto.Snapshot {
 			}
 		}
 		// 選字鍵含 j、k（asdfghjkl;）時它們是選字，不是換字。
-		cl.StepKeys = s.canStepCandidate() && s.selectionIndex("j") < 0 && s.selectionIndex("k") < 0
+		cl.StepKeys = !cl.Preview && s.canStepCandidate() && s.selectionIndex("j") < 0 && s.selectionIndex("k") < 0
 		lo := s.candidatePage() * s.pageSize()
 		for id := lo; id < min(lo+s.pageSize(), len(s.cand.items)); id++ {
 			item := proto.CandidateItem{ID: s.candidateID(id), Text: s.cand.items[id].Entry.Surface}
@@ -2436,9 +2399,6 @@ func (s *Session) snapshot() proto.Snapshot {
 			}
 			if s.cand.keyLiterals[id] != "" {
 				item.Note = "原始按鍵"
-			}
-			if id < len(s.cand.notes) {
-				item.Note = s.cand.notes[id]
 			}
 			if id < len(s.cand.labels) && s.cand.keyLiterals[id] == "" {
 				item.Label = s.cand.labels[id]

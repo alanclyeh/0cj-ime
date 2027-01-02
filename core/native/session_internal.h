@@ -9,8 +9,7 @@
 #include "fuzzy.h"
 #include "nine.h"
 #include "spatial.h"
-#include "cangjie_misses.h"
-#include "follow.h"
+#include "roots.h"
 
 // 許氏按鍵能改變先前的聲母。暫存到字面文字時把組音器連同退格歷史移交給輸入框。
 typedef struct hsu_history {
@@ -57,6 +56,7 @@ typedef struct {
     size_t reading_count;
     char *note, *display;
     size_t id;
+    double order; // 字根候選的字頻
 } option;
 
 enum { FACES, KAOMOJI, FIRST_SYMBOL };
@@ -64,8 +64,7 @@ enum { FACES, KAOMOJI, FIRST_SYMBOL };
 enum { ZC_PREDICTIONS=8, ZC_CONTEXT_WORD=8 };
 typedef struct {
     char word[4*ZC_CONTEXT_WORD+1];
-    char recent[4*ZC_SEQ_CONTEXT+1]; // 最近送出的文字，給需要前文的評分器與倉頡聯想
-    char sent[ZC_FOLLOW_BYTES]; // recent 最後一次倉頡送出的那一段，下一次跟它配成一組；太長或不是倉頡送出時是空的
+    char text[4*ZC_SEQ_CONTEXT+1]; // 神經選字與字根猜字看的前文，可含標點
 } zc_document;
 
 enum { ZC_TAIL_BYTES=48, ZC_TAIL_HISTORY=16 };
@@ -82,10 +81,8 @@ struct zc_session {
     zc_tail *tails[ZC_TAIL_HISTORY];
     size_t tail_count;
     bool document_enabled, digit_left;
-    zc_left left; // 游標前一個字的類別；只在沒有組字時由請求更新，送出後是送出文字的結尾
+    bool document_joined; // confirmed 是這段組字緊接著的字，外殼還沒核對（zc_join_document）
     zc_document confirmed, pending;
-    char follow[ZC_COMPLETE_BYTES]; // 畫面上的聯想；只在下一個請求之前有效
-    bool pending_quiet; // 待確認的這次送出已經提示過碼，不再聯想
     uint64_t request_id, pending_id;
     char *predictions[ZC_PREDICTIONS];
     size_t prediction_count;
@@ -113,14 +110,6 @@ struct zc_session {
     size_t english_left_cap;
     char *py, *py_preview, sp_keys[2];
     size_t py_n, py_cap, py_preview_cap, sp_at;
-    char cj[ZC_CANGJIE_CODE+1]; // 倉頡打到一半的碼，它的字放在 menu
-    char cj_typed[ZC_CANGJIE_CODE+2]; // 看得出打錯時照打的鍵，含不收的鍵，猜字用；空字串表示不猜。cj 是空的時沒有意義
-    bool cj_more; // 還有收起來的罕用字，按 Tab 接到 menu 後面
-    size_t cj_found; // 這個請求用萬用字元、猜字或查碼選到的字：碼表的位置加一，0 是沒有
-    bool cj_all; // cj_found 是查碼選到的，提示所有的碼
-    // 查碼打到一半的注音，以及打完聲調的讀音。cj 是 CANGJIE_LOOKUP 時才有意義。
-    zc_composer cj_comp;
-    zc_syllable cj_reading;
     char latin[65], accepted[65], suffix[120];
     // 聲調選填不開混打，只需保留可能構成自訂英文詞的最近 32 鍵。
     char run_keys[ZC_CUSTOM_LENGTH+1];
@@ -173,6 +162,12 @@ struct zc_session {
         int kind;
         bool before;
     } cycle;
+    bool root_changed, root_hint, root_hint_stale;
+    bool root_failed; // 碼表沒有這個碼，而且已經按過空白
+    bool root_choosing; // 按過空白，正在同碼的字裡選
+    bool root_quick; // 列出的是行列的簡碼
+    zc_syllable root_recalled; // 用 * 查到的字的碼，字送出後提示
+    bool passive_menu; // 組字時自動列出的候選，除選字與翻頁鍵外照常打字
     size_t split; // 多字詞後接單字清單的起點
     bool before;
     unsigned display_columns;
@@ -183,22 +178,26 @@ struct zc_session {
     zc_syllable repair_reading[8];
     struct zc_repair_undo *repair_undo;
     bool preview, picking, marking;
+    bool arrived; // 剛用 → 回到句尾。連按或按住的 → 不接受提示，按了別的鍵才恢復
     size_t anchor;
     char *notice;
     bool allow_rerank, can_rank, neural_suggestion;
     zc_ranking ranking;
 };
 
-// 倉頡聯想開著：送出的字在外殼確認後提示接下來的字詞。
-static inline bool zc_follows(const zc_session *s) {
-    return s->opt.layout==ZC_CANGJIE && !s->opt.chinese_completion_off;
-}
-
+bool zc_needs_charfreq(const zc_options *o); // 單獨打不含聲調的音節時要用詞內字頻
 bool zc_repair_hint(zc_session *s, size_t start);
 bool zc_accept_repair(zc_session *s);
 bool zc_undo_repair(zc_session *s);
 void zc_forget_repair(zc_session *s);
 bool zc_ms_raw(char key);
+
+// 單鍵設定與「所有符號鍵打半形」共用組字與閒置放行規則。只看實際按出的字元，' 仍可用於切字或倚天的 ㄘ。
+static inline bool zc_keycap_halfwidth(const zc_options *o, char key) {
+    return o->all_symbols_halfwidth || (key=='\\' && o->halfwidth_backslash) ||
+           (key=='_' && o->halfwidth_underscore) || (key=='"' && o->halfwidth_double_quote);
+}
+
 bool zc_change_segmentation(zc_session *s);
 bool zc_lock_word(zc_session *s, size_t at, size_t length, const char *word, zc_source source);
 void zc_cut_tail(zc_session *s, size_t start);
@@ -206,6 +205,7 @@ void zc_clear_tails(zc_session *s);
 bool zc_literal_tail(zc_session *s, size_t length, const char *word, zc_snapshot *out);
 bool zc_undo_tail(zc_session *s);
 void zc_touch_finish(zc_session *s, cell *c);
+bool zc_reserve(zc_session *s, size_t cells); // 插入前先要到足夠的格數，zc_insert_cell 不檢查
 void zc_insert_cell(zc_session *s, cell c);
 void zc_erase_cell(zc_session *s, size_t at);
 bool zc_layout_rows(zc_session *s, size_t a, size_t b, size_t lo, size_t hi, unsigned fuzzy, bool automatic);
@@ -224,13 +224,13 @@ const char *zc_english_left(zc_session *s, size_t start);
 void zc_document_scoring(zc_session *s, size_t start);
 void zc_document_text(const zc_session *s, const char *text, zc_document *next);
 void zc_clear_document(zc_session *s);
-bool zc_confirm_document(zc_session *s, zc_request r, bool composing);
+void zc_confirm_document(zc_session *s, zc_request r, bool composing);
 void zc_document_tail(zc_session *s, zc_document *out);
 void zc_offer_document(zc_session *s, zc_document next);
+void zc_join_document(zc_session *s);
+void zc_leave_document(zc_session *s);
 bool zc_output(zc_session *s, bool punctuate, zc_document *next);
 bool zc_space_commit(zc_session *s);
-// 游標前一個字與這次送出（或原本要交還的按鍵 key）之間的空格，只在外殼回報過類別時作用。
-bool zc_space_left(zc_session *s, const char *key, bool *handled);
 bool zc_resolve_segment(zc_session *s, segment g, bool for_output, zc_syllable *out);
 void zc_clear_verbatim(zc_session *s);
 void zc_remember_palette(zc_session *s, const char *word);

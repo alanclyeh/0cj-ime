@@ -10,8 +10,8 @@ import (
 )
 
 const (
-	testParent = "io.github.alanclyeh.inputmethod.0cj"
-	testMode   = "io.github.alanclyeh.inputmethod.0cj.Cangjie"
+	testParent = "com.biggo.inputmethod.0c"
+	testMode   = "com.biggo.inputmethod.0c.Bopomofo"
 )
 
 func healthy() inputSourceHealth {
@@ -23,8 +23,8 @@ func healthy() inputSourceHealth {
 
 func TestParseInputSourceHealth(t *testing.T) {
 	// 0c --inspect-input-source 的輸出（InputSource.swift 的 inspect，JSONSerialization 排序過的鍵）。
-	out := `{"sources":[{"enabled":true,"id":"io.github.alanclyeh.inputmethod.0cj","present":true,"select_capable":false,"selected":false},` +
-		`{"enabled":true,"id":"io.github.alanclyeh.inputmethod.0cj.Cangjie","present":true,"select_capable":true,"selected":true}]}` + "\n"
+	out := `{"sources":[{"enabled":true,"id":"com.biggo.inputmethod.0c","present":true,"select_capable":false,"selected":false},` +
+		`{"enabled":true,"id":"com.biggo.inputmethod.0c.Bopomofo","present":true,"select_capable":true,"selected":true}]}` + "\n"
 	h, err := parseInputSourceHealth([]byte(out))
 	if err != nil {
 		t.Fatal(err)
@@ -37,7 +37,7 @@ func TestParseInputSourceHealth(t *testing.T) {
 	if p := h.problem(); p != "" {
 		t.Fatalf("父項不可選取是正常的（只有模式可選）：%q", p)
 	}
-	for _, bad := range []string{"", "{}", `{"sources":[]}`, "io.github.alanclyeh.inputmethod.0cj enabled"} {
+	for _, bad := range []string{"", "{}", `{"sources":[]}`, "com.biggo.inputmethod.0c enabled"} {
 		if _, err := parseInputSourceHealth([]byte(bad)); err == nil {
 			t.Errorf("%q 應該看不懂", bad)
 		}
@@ -277,8 +277,8 @@ func TestInputSourceCheckFile(t *testing.T) {
 
 func TestInputSourceNotListed(t *testing.T) {
 	// 0.2.15 起的 0c --inspect-input-source 另回報 listed（在 com.apple.inputsources 的啟用清單裡），enabled 已經考慮它（#348）。
-	out := `{"sources":[{"enabled":true,"id":"io.github.alanclyeh.inputmethod.0cj","listed":true,"present":true,"select_capable":false,"selected":false},` +
-		`{"enabled":false,"id":"io.github.alanclyeh.inputmethod.0cj.Cangjie","listed":false,"present":true,"select_capable":true,"selected":false}]}` + "\n"
+	out := `{"sources":[{"enabled":true,"id":"com.biggo.inputmethod.0c","listed":true,"present":true,"select_capable":false,"selected":false},` +
+		`{"enabled":false,"id":"com.biggo.inputmethod.0c.Bopomofo","listed":false,"present":true,"select_capable":true,"selected":false}]}` + "\n"
 	h, err := parseInputSourceHealth([]byte(out))
 	if err != nil {
 		t.Fatal(err)
@@ -335,5 +335,43 @@ func TestLegacyModeMissing(t *testing.T) {
 		if got := legacyModeMissing(c.version, c.h); got != c.want {
 			t.Errorf("%s：got %v want %v", c.name, got, c.want)
 		}
+	}
+}
+
+// 使用者從只有注音的版本更新上來時，選單的系統程式還留著舊的清單，重啟一次；之後的更新不再重啟（#433）。
+func TestReloadMenuOnlyWhenMethodsChange(t *testing.T) {
+	register := []inputSourceCheckStep{{Step: "register", OK: true}}
+	restarted := append(register, inputSourceCheckStep{Step: "restart_menu_agent", OK: true})
+	for _, c := range []struct {
+		name    string
+		last    *inputSourceCheck
+		steps   []inputSourceCheckStep
+		methods int
+		want    bool
+	}{
+		{"0.9.7 更新上來", &inputSourceCheck{}, nil, 3, true},
+		{"沒有紀錄", nil, register, 3, true},
+		{"之後的更新", &inputSourceCheck{Methods: 3}, nil, 3, false},
+		{"這次檢查已重啟", &inputSourceCheck{}, restarted, 3, false},
+		{"退回只有注音的版本", &inputSourceCheck{Methods: 3}, nil, 0, false},
+	} {
+		check := inputSourceCheck{Steps: c.steps}
+		if got := check.reloadMenu(c.last, c.methods); got != c.want || check.Methods != c.methods {
+			t.Errorf("%s：重啟 %v，記下 %d", c.name, got, check.Methods)
+		}
+	}
+}
+
+func TestProcessStart(t *testing.T) {
+	const ps = "Sat Dec 26 14:41:13 2026 /System/Library/CoreServices/TextInputMenuAgent.app/Contents/MacOS/TextInputMenuAgent\n" +
+		"Sun Dec  6 01:02:03 2026     /usr/libexec/UserEventAgent\n"
+	if got := processStart(ps, "TextInputMenuAgent"); !got.Equal(time.Date(2026, 12, 26, 14, 41, 13, 0, time.UTC)) {
+		t.Error(got)
+	}
+	if got := processStart(ps, "UserEventAgent"); !got.Equal(time.Date(2026, 12, 6, 1, 2, 3, 0, time.UTC)) {
+		t.Error(got)
+	}
+	if got := processStart(ps, "TextInput"); !got.IsZero() {
+		t.Error("不同名稱的程式：", got)
 	}
 }

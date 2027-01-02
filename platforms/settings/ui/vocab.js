@@ -16,7 +16,6 @@ window.ZcVocab = function (ctx) {
   const KIND = { phrase: '常一起用', reading: '你選過的寫法' };
   // 文字檔格式、貼上的解析與詞的檢查在 vocab-text.js（#255，node 測試）。
   const VT = window.ZcVocabText;
-  const bt = (text) => window.ZcBrand(ctx.platform ? ctx.platform() : '').text(text);
   // 英文詞（#146）：終端機指令、工具名。沒有讀音，中英混打時打出完全相同的字母（大小寫照字面）就照英文送出；英文模式自動補字打前幾個字母（不分大小寫）就建議（#247）。
   const isEnglish = VT.isEnglish;
   const wordProblem = VT.wordProblem;
@@ -30,7 +29,7 @@ window.ZcVocab = function (ctx) {
   const v = {
     tab: 'words', version: null, count: null, limit: 10000, notes: [], loaded: false, disabled: false, engineDown: null,
     words: [], total: 0, offset: 0, query: '', listError: null, ranks: new Map(),
-    learned: null, learnedError: null, phrases: null, phrasesError: null, misses: null, missesError: null,
+    learned: null, learnedError: null, phrases: null, phrasesError: null,
     learnedView: 'learned', learnedSel: new Set(), learnedBusy: false, forgotten: null, forgottenSel: new Set(), forgottenCount: 0,
     batches: null, showAllBatches: false, openBatch: null, batchDetail: new Map(),
     draft: null, paste: null, editing: null, staleList: false, flash: new Set(), exporting: false, exported: null,
@@ -140,12 +139,39 @@ window.ZcVocab = function (ctx) {
 
   // ---- 建立頁面 ----
   function mount(section) {
-    if (el.root && el.root.parentNode === section) { drawTabs(); return; }
+    if (el.root && el.root.parentNode === section) return;
     clear(section);
     el.count = h('span', { class: 'vcount muted' });
+    if (ctx.rootWords) {
+      // 字根沒有注音讀音、排名或 AI 管理。只用片語的 CRUD、拖曳排序、復原與即時同步。
+      v.tab = 'phrases';
+      el.notices = h('div', {});
+      el.reset = h('div', { class: 'vreset', hidden: true });
+      el.phraseInput = h('input', {
+        type: 'text', class: 'vadd', placeholder: '輸入 2 到 32 個漢字，例如靈犀科技', 'aria-label': '新增自訂詞', autocomplete: 'off',
+        onkeydown: (event) => {
+          if (event.key === 'Enter' && !event.isComposing && event.keyCode !== 229) { event.preventDefault(); addPhrase(); }
+        },
+      });
+      el.addButton = h('button', { type: 'button', class: 'primary', onclick: addPhrase }, '加入');
+      el.phraseList = h('div', {});
+      el.undo = h('div', { class: 'undo-bar', role: 'status', 'aria-live': 'polite', hidden: true });
+      el.undo.addEventListener('mouseenter', () => clearTimeout(undoTimer));
+      el.undo.addEventListener('mouseleave', () => armUndo());
+      el.root = h('div', { class: 'vocab' },
+        h('div', { class: 'vtitle' }, h('h1', {}, '我的詞彙'), el.count),
+        h('p', { class: 'lead' }, '輸入人名或常用詞，六種輸入法都能按 Tab 補全。不用填字根碼。'),
+        el.notices,
+        h('div', { class: 'card vtop' }, h('div', { class: 'vaddrow' }, el.phraseInput, el.addButton)),
+        h('p', { class: 'muted vlead' }, '開頭相同時優先提示常用詞，使用次數相近時依清單順序。'),
+        el.phraseList, el.reset, el.undo);
+      section.append(el.root);
+      reload();
+      return;
+    }
     el.tabs = {};
     const tabBar = h('div', { class: 'tabs', role: 'tablist', 'aria-label': '詞彙分類' },
-      [['words', '我加的詞'], ['learned', bt('靈犀學到的')], ['phrases', '我的片語'], ['misses', '常打錯的字']].map(([key, label]) => {
+      [['words', '我加的詞'], ['learned', '靈犀學到的'], ['phrases', '我的片語']].map(([key, label]) => {
         el.tabs[key] = h('button', {
           type: 'button', role: 'tab', class: 'tab', id: 'vtab-' + key, 'aria-controls': 'vpanel-' + key,
           onclick: () => setTab(key), onkeydown: tabKeys,
@@ -175,7 +201,6 @@ window.ZcVocab = function (ctx) {
         el.paste, el.list, el.pager),
       learned: h('div', { role: 'tabpanel', id: 'vpanel-learned', 'aria-labelledby': 'vtab-learned' }),
       phrases: h('div', { role: 'tabpanel', id: 'vpanel-phrases', 'aria-labelledby': 'vtab-phrases' }),
-      misses: h('div', { role: 'tabpanel', id: 'vpanel-misses', 'aria-labelledby': 'vtab-misses' }),
     };
     // 清單（el.learned）重畫時整塊清掉；底下的「清除學習紀錄」（#301，personal-reset.js）放在另一個固定容器，
     // 確認到一半時清單重新整理（視窗取得焦點、引擎回應）也不會被收掉。
@@ -205,8 +230,8 @@ window.ZcVocab = function (ctx) {
     el.io = h('div', {});
     el.root = h('div', { class: 'vocab' },
       h('div', { class: 'vtitle' }, h('h1', {}, '我的詞彙'), h('div', { class: 'vio' }, el.exportButton, el.importButton, el.fileInput)),
-      h('p', { class: 'lead' }, bt('加進來的人名、術語打得出來，也看得到靈犀自己學到了什麼。'), ctx.helpLink ? ctx.helpLink() : null),
-      el.io, tabBar, el.notices, el.panels.words, el.panels.learned, el.panels.phrases, el.panels.misses,
+      h('p', { class: 'lead' }, '加進來的人名、術語打得出來，也看得到靈犀自己學到了什麼。', ctx.helpLink ? ctx.helpLink() : null),
+      el.io, tabBar, el.notices, el.panels.words, el.panels.learned, el.panels.phrases,
       h('h2', {}, '最近變更'), el.batches, el.ai, el.undo);
     section.append(el.root);
     drawTabs();
@@ -216,7 +241,7 @@ window.ZcVocab = function (ctx) {
   }
 
   function tabKeys(event) {
-    const keys = Object.keys(el.tabs).filter((key) => !el.tabs[key].hidden);
+    const keys = ['words', 'learned', 'phrases'];
     const i = keys.indexOf(v.tab);
     if (event.key === 'ArrowRight' || event.key === 'ArrowLeft') {
       event.preventDefault();
@@ -230,13 +255,9 @@ window.ZcVocab = function (ctx) {
     drawTabs();
     if (key === 'learned') loadLearned();
     if (key === 'phrases') loadPhrases();
-    if (key === 'misses') loadMisses();
   }
 
-  // 「常打錯的字」只跟倉頡有關，其他鍵盤排列不顯示這個分頁；開著時換了排列就回到第一個分頁。
   function drawTabs() {
-    el.tabs.misses.hidden = !ctx.cangjie();
-    if (el.tabs.misses.hidden && v.tab === 'misses') v.tab = 'words';
     for (const [key, button] of Object.entries(el.tabs)) {
       const on = key === v.tab;
       button.setAttribute('aria-selected', String(on));
@@ -249,7 +270,8 @@ window.ZcVocab = function (ctx) {
   function drawCount() {
     if (!el.count) return;
     const n = v.count;
-    if (n == null || v.tab === 'misses') { el.count.textContent = ''; return; }
+    if (ctx.rootWords && v.phrases) { el.count.textContent = num(v.phrases.length) + '／200 個詞'; return; }
+    if (n == null) { el.count.textContent = ''; return; }
     if (v.tab === 'phrases' && v.phrases) { el.count.textContent = num(v.phrases.length) + '／200 則'; el.count.className = 'vcount muted'; return; }
     const near = n >= v.limit * 0.9;
     el.count.textContent = near ? '已加 ' + num(n) + '／' + num(v.limit) + ' 個' : '已加 ' + num(n) + ' 個';
@@ -267,8 +289,8 @@ window.ZcVocab = function (ctx) {
     // 只有修改被拒絕（例如另一個引擎正拿著個人資料）時才暫時唯讀，不讓人按了才看到錯誤。
     const readOnly = v.engineDown === true;
     el.root.classList.toggle('readonly', readOnly);
-    el.add.disabled = el.addButton.disabled = el.phraseInput.disabled = readOnly;
-    el.importButton.disabled = readOnly;
+    el.addButton.disabled = el.phraseInput.disabled = readOnly;
+    if (!ctx.rootWords) el.add.disabled = el.importButton.disabled = readOnly;
     if (readOnly) {
       el.notices.append(h('div', { class: 'notice info' }, h('p', {}, '暫時不能修改自訂詞彙（輸入法引擎正在切換），稍後會自動恢復。')));
     }
@@ -283,6 +305,14 @@ window.ZcVocab = function (ctx) {
   // ---- 資料 ----
   async function reload() {
     const seq = ++v.seq;
+    if (ctx.rootWords) {
+      await loadPhrases(seq);
+      if (seq !== v.seq) return;
+      v.loaded = true;
+      drawNotices();
+      syncWatch();
+      return;
+    }
     let list, batches;
     try {
       [list, batches] = await Promise.all([
@@ -313,12 +343,11 @@ window.ZcVocab = function (ctx) {
     }
     v.batches = batches.ok ? (batches.batches || []) : v.batches;
     drawNotices();
-    drawTabs();
+    drawCount();
     drawWords();
     drawBatches();
     if (v.tab === 'learned') loadLearned();
     if (v.tab === 'phrases') loadPhrases();
-    if (v.tab === 'misses') loadMisses();
     loadRanks(seq);
     syncWatch();
     if (v.flash.size) {
@@ -612,7 +641,7 @@ window.ZcVocab = function (ctx) {
       const [words, phrases] = await Promise.all([allWords(), allPhrases()]);
       if (!words.length && !phrases.length) toast('還沒有詞彙可以匯出。', 'warn');
       else {
-        const r = await invoke('export_vocab', { text: VT.format({ words, phrases, platform: ctx.platform() }) });
+        const r = await invoke('export_vocab', { text: VT.format({ words, phrases }) });
         v.exported = { path: r.path, words: words.length, phrases: phrases.length };
       }
     } catch (error) {
@@ -928,7 +957,7 @@ window.ZcVocab = function (ctx) {
       ? h('button', { type: 'button', class: 'link', 'data-k': 'show-forgotten', onclick: () => setLearnedView('forgotten') }, '不再學的詞（' + num(v.forgottenCount) + '）›')
       : null;
     el.learned.append(h('div', { class: 'vhead' },
-      h('p', { class: 'muted vlead' }, bt('靈犀從你的選字自動學到的詞。可以勾選多個一起處理，做錯了按底部提示的「復原」。')), link));
+      h('p', { class: 'muted vlead' }, '靈犀從你的選字自動學到的詞。可以勾選多個一起處理，做錯了按底部提示的「復原」。'), link));
     el.learned.append(h('dl', { class: 'vhelp muted' },
       h('dt', {}, '保留'), h('dd', {}, '變成「我加的詞」，一直留著。'),
       h('dt', {}, '移除'), h('dd', {}, '清掉這個詞的學習紀錄。之後照常打字、選字，還會再學回來。'),
@@ -961,7 +990,7 @@ window.ZcVocab = function (ctx) {
 
   function drawForgottenNow() {
     el.learned.append(h('div', { class: 'vhead' },
-      h('button', { type: 'button', class: 'link vback', 'data-k': 'back-learned', onclick: () => setLearnedView('learned') }, bt('‹ 靈犀學到的')),
+      h('button', { type: 'button', class: 'link vback', 'data-k': 'back-learned', onclick: () => setLearnedView('learned') }, '‹ 靈犀學到的'),
       h('strong', { class: 'vsubtitle' }, '不再學的詞')));
     el.learned.append(h('p', { class: 'muted vlead' }, '你按過「不再學」或「忘記」、在候選窗用 ' + undoKey() + ' 忘記的詞，以及舊版刪掉的自訂詞，打字時都不會自動學它們。按「恢復學習」之後，照常打字、選字就會再學回來；已經清掉的紀錄不會回來。'));
     if (v.learnedError) {
@@ -996,7 +1025,6 @@ window.ZcVocab = function (ctx) {
   // 引擎裡的復原複本也清掉了，底部提示的「復原」（學到的詞的移除、不再學、恢復學習）收起來。
   function afterReset() {
     v.learned = v.learned ? [] : null;
-    v.misses = null;
     v.forgotten = null;
     v.forgottenCount = 0;
     v.learnedSel.clear();
@@ -1057,35 +1085,14 @@ window.ZcVocab = function (ctx) {
     loadLearned();
   }
 
-  // ---- 常打錯的字（倉頡，core/cangjie/practice.md） ----
-  async function loadMisses(op, texts) {
-    let r;
-    try { r = await req({ op: op || 'cangjie-misses', texts }); } catch (error) { r = { error: { message: String(error) } }; }
-    if (r.ok) { v.misses = r.cangjie_misses || []; v.missesError = null; }
-    else if (op) toast(errText(r), 'error');
-    else v.missesError = r.error && r.error.code === 'engine' ? '輸入法引擎執行時才看得到常打錯的字。' : '無法讀取：' + errText(r);
-    keepFocus(el.panels.misses, drawMissesNow);
-  }
-
-  function drawMissesNow() {
-    const root = clear(el.panels.misses);
-    root.append(h('p', { class: 'muted vlead' }, '用 * 找過或猜字選到的字會記在這裡。連續直接打對 3 次就會自動移除。只存在這台電腦。'));
-    const empty = (text) => root.append(h('div', { class: 'card vempty' }, h('p', { class: 'muted' }, text)));
-    if (v.missesError) { empty(v.missesError); return; }
-    if (!v.misses) { root.append(h('p', { class: 'muted' }, '讀取中…')); return; }
-    if (!v.misses.length) { empty('還沒有常打錯的字。'); return; }
-    root.append(h('div', { class: 'card vrows' }, v.misses.map((m) => h('div', { class: 'vrow miss', 'data-word': m.word },
-      h('div', { class: 'vword' }, m.word),
-      h('span', {}, m.radicals + ' ', h('code', {}, m.code)),
-      h('span', { class: 'vmeta muted' }, '上次打 ', h('code', {}, m.typed)),
-      h('span', { class: 'vmeta muted' }, num(m.count) + ' 次'),
-      h('button', { type: 'button', class: 'link', 'data-k': 'miss:' + m.word, 'aria-label': '移除「' + m.word + '」', onclick: () => loadMisses('cangjie-forget', [m.word]) }, '移除')))));
-  }
-
   // ---- 我的片語 ----
-  async function loadPhrases() {
+  async function loadPhrases(seq) {
     let r;
     try { r = await req({ op: 'phrases' }); } catch (error) { r = { error: { message: String(error) } }; }
+    if (ctx.rootWords) {
+      if (seq !== v.seq) return;
+      if (r.ok) v.version = r.version;
+    }
     if (r.ok) { v.phrases = r.phrases || []; v.phrasesError = null; } else v.phrasesError = errText(r);
     drawPhrases();
     drawCount();
@@ -1097,7 +1104,7 @@ window.ZcVocab = function (ctx) {
     if (v.phrasesError) { el.phraseList.append(h('div', { class: 'notice error' }, h('p', {}, '無法讀取片語：' + v.phrasesError))); return; }
     if (!v.phrases) { el.phraseList.append(h('p', { class: 'muted' }, '讀取中…')); return; }
     if (!v.phrases.length) {
-      el.phraseList.append(h('div', { class: 'card vempty' }, h('p', { class: 'muted' }, '還沒有片語。常打的地址、簽名、英文或符號都可以放這裡。')));
+      el.phraseList.append(h('div', { class: 'card vempty' }, h('p', { class: 'muted' }, ctx.rootWords ? '還沒有自訂詞。在上方加入第一個詞。' : '還沒有片語。常打的地址、簽名、英文或符號都可以放這裡。')));
       return;
     }
     const n = v.phrases.length;
@@ -1114,26 +1121,38 @@ window.ZcVocab = function (ctx) {
   async function addPhrase() {
     const text = el.phraseInput.value.trim();
     if (!text) return;
-    const r = await req({ op: 'phrase-add', texts: [text] });
+    if (ctx.rootWords && v.phrases?.some((p) => p.text === text)) { toast('這個詞已經在清單中。', 'warn'); return; }
+    if (ctx.rootWords && el.addButton.disabled) return;
+    if (ctx.rootWords) el.addButton.disabled = true;
+    let r;
+    try { r = await req({ op: 'phrase-add', texts: [text] }); }
+    catch (error) { toast(String(error), 'error'); return; }
+    finally { if (ctx.rootWords) el.addButton.disabled = v.engineDown === true; }
     if (!r.ok) { toast(errText(r), 'error'); drawNotices(); return; }
     v.version = r.version;
-    el.phraseInput.value = '';
+    if (el.phraseInput.value.trim() === text) el.phraseInput.value = '';
     v.phrases = r.phrases || v.phrases;
     const added = r.batch && r.batch.changes && r.batch.changes[0] && r.batch.changes[0].phrase_after;
     if (added) { v.flash.add('#' + added.id); setTimeout(() => v.flash.delete('#' + added.id), 2500); }
     drawPhrases();
     drawCount();
-    toast('已加入片語。', 'ok');
+    toast(ctx.rootWords ? '已加入自訂詞。' : '已加入片語。', 'ok');
     reload();
   }
 
+  // 畫面重畫前可能連按兩次刪除。同一筆只送一次，失敗後仍可重試。
+  const removingPhrases = new Set();
   async function removePhrase(p) {
-    const r = await req({ op: 'phrase-remove', ids: [p.id] });
+    if (removingPhrases.has(p.id)) return;
+    removingPhrases.add(p.id);
+    let r;
+    try { r = await req({ op: 'phrase-remove', ids: [p.id] }); }
+    finally { removingPhrases.delete(p.id); }
     if (!r.ok) { toast(errText(r), 'error'); return; }
     v.version = r.version;
     v.phrases = r.phrases || [];
     drawPhrases();
-    showUndo('已刪除片語「' + clipText(p.text) + '」', r.batch && r.batch.id);
+    showUndo((ctx.rootWords ? '已刪除自訂詞「' : '已刪除片語「') + clipText(p.text) + '」', r.batch && r.batch.id);
     reload();
   }
 
@@ -1272,8 +1291,11 @@ window.ZcVocab = function (ctx) {
     if (!el.undo) return;
     const had = el.undo.contains(document.activeElement);
     el.undo.hidden = true;
-    if (had && v.tab === 'words') el.add.focus();
-    else if (had && el.tabs[v.tab]) el.tabs[v.tab].focus();
+    if (!had) return;
+    // 字根只有自訂詞，沒有分類分頁。復原或提示到期時回到新增欄位。
+    if (ctx.rootWords) el.phraseInput.focus();
+    else if (v.tab === 'words') el.add.focus();
+    else if (el.tabs[v.tab]) el.tabs[v.tab].focus();
   }
 
   // ---- 讓 AI 幫你加詞 ----
@@ -1303,7 +1325,7 @@ window.ZcVocab = function (ctx) {
     const auth = 'Authorization: Bearer ' + token;
     switch (tool) {
       case 'chat': return [
-        bt('我的電腦上有靈犀注音的個人詞庫 API。'),
+        '我的電腦上有靈犀注音的個人詞庫 API。',
         '文件：' + (view.openapi_url || base + '/openapi.json'),
         '呼叫時加標頭 ' + auth,
         '請把我接下來給你的文字裡的人名、公司名和專有名詞挑出來，',
@@ -1448,6 +1470,7 @@ window.ZcVocab = function (ctx) {
 
   // ---- 總覽小卡 ----
   async function refreshOverview() {
+    if (ctx.rootWords) return;
     try {
       const [status, batches] = await Promise.all([req({ op: 'status' }), req({ op: 'batches' })]);
       if (!status.ok) { v.overview = null; return; }
@@ -1457,6 +1480,7 @@ window.ZcVocab = function (ctx) {
   }
 
   function overviewText() {
+    if (ctx.rootWords) return '管理中文補全的自訂詞與學習紀錄';
     const o = v.overview;
     if (!o) return null;
     if (!o.count) return '把常打錯的人名、術語加進來';
@@ -1479,7 +1503,7 @@ window.ZcVocab = function (ctx) {
       syncWatch();
     },
     visibility() { syncWatch(); if (!document.hidden && v.active && v.loaded) reload(); },
-    focus() { if (v.active && v.tab === 'learned') loadLearned(); if (v.active && v.tab === 'misses') loadMisses(); },
+    focus() { if (v.active && v.tab === 'learned') loadLearned(); },
     onChanged,
     afterReset,
     refreshOverview,

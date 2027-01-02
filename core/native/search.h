@@ -4,6 +4,7 @@
 // 解碼、前綴與候選查詢共用的內部狀態。
 #include "decode.h"
 #include "store.h"
+#include "roots.h"
 
 bool zc_pinned(const zc_decoder *d, const blob *picked, const char *key, zc_entry word);
 void zc_pin_candidates(zc_decoder *d, size_t count, const blob *picked, const char *key);
@@ -33,7 +34,7 @@ typedef struct {
     state *items;
     size_t count, capacity;
     zc_range suffix;
-    double plain;
+    double plain, split; // 左詞沒有前後文時的後續最佳分數，split 是左詞切開較長的詞時
     size_t longest;
 } row;
 
@@ -153,10 +154,13 @@ bool zc_allowed(const zc_decoder *d, size_t at, size_t n, zc_entry e);
 bool zc_has_untoned(const zc_decoder *d, size_t n);
 size_t zc_match_correction(const zc_decoder *d, const char *key, size_t at, size_t n);
 void zc_context_key(char *out, const zc_syllable *s, size_t n, size_t i, size_t j);
+void zc_number_choices(zc_decoder *d, const zc_syllable *input, size_t n);
 void zc_choices(const zc_decoder *d, const zc_syllable *input, size_t n, row *rows);
 double zc_penalty(const row *rows, size_t start, size_t len, zc_entry e);
 void zc_prepare_mass(zc_decoder *d, const zc_syllable *input, size_t n);
 bool zc_charfreq_matches(const struct zc_charfreq *f, const zc_lexicon *lex, const zc_lm *lm);
+// 字在所有詞裡的合計機率。y 是這個字的讀音或字根碼。
+double zc_char_mass(const struct zc_charfreq *f, zc_entry word, zc_syllable y);
 double zc_char_uni(const zc_decoder *d, zc_entry word, double uni);
 void zc_context_completion(const zc_decoder *d, zc_entry word, uint32_t id, double uni,
                           double *prior, double *evidence);

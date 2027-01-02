@@ -3,7 +3,9 @@
 package main
 
 import (
+	"bytes"
 	"context"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -11,10 +13,11 @@ import (
 	"strings"
 	"time"
 
+	"github.com/0c-biggo/0c-ime/internal/product"
 	"github.com/0c-biggo/0c-ime/internal/update"
 )
 
-// 每次更新都把舊 App 整包移入 backups/，移動後 LaunchServices 仍記著它，且與新版同一個 bundle ID。
+// 每次更新都把舊 0c.app 整包移入 backups/，移動後 LaunchServices 仍記著它，且與新版同一個 bundle ID。
 // dev.58 以前各版的 CFBundleVersion 都是 1，系統分不出哪份較新，可能開到備份裡的舊外殼：候選窗回到
 // #67 的位置，更新也一直停在「重新登入後生效」（#77）。這裡把備份裡的 App 從 LaunchServices 取消登記；
 // 回復時 RollbackMac 把 App 搬回 Input Methods，再由 registerInstalledApp 重新登記。
@@ -36,7 +39,8 @@ func backupBundles(dir string) []string {
 // runLSRegister 的最後一個參數是 App 路徑。backups 是符號連結時（例如移到外接磁碟），LaunchServices
 // 可能記著解析後的路徑，也可能記著搬移前的連結路徑；兩個都送，連結路徑掃不到時的錯誤（-10814）忽略。
 // 任一路徑成功即回傳 true；沒有 lsregister 或全部失敗時回傳 false，呼叫端下次再試。
-func runLSRegister(args ...string) bool {
+// 測試替換掉，不登記這台機器的 App。
+var runLSRegister = func(args ...string) bool {
 	if _, err := os.Stat(lsregister); err != nil || len(args) == 0 {
 		return false
 	}
@@ -116,5 +120,56 @@ func forgetStaleShells(apps []string) {
 func registerInstalledApp(app string) {
 	if app != "" {
 		runLSRegister("-f", "-R", app)
+		dropKeyboardSettingsCache()
 	}
+}
+
+// 系統替每個程式各存一份輸入來源的清單（<快取目錄>/<bundle ID>/com.apple.IntlDataCache.le*），程式打開時讀。macOS 15.8.2 實測：
+// 安裝或更新 App 之後，沙箱程式的那一份不會重建，要登出再登入才好。在那之前：
+//   - 「系統設定 → 鍵盤」的清單裡沒有新加的輸入法，請系統加入時它會打開，卻不詢問「允許」。
+//   - 更新前開過的程式（例如「文字編輯」）切不到新加的輸入法，關掉重開也一樣。用 Control＋空白或地球鍵切過去時程式會閃退：
+//     系統的切換提示框在那個程式裡查不到這個輸入法，拿到 NULL 照樣 CFRelease（#422，macOS 27.3 還是這樣）。
+// 刪掉之後由系統重建，刪除時不會詢問。這是修復輸入來源清單的已知做法（https://help.keyman.com/kb/108）。已經開著的程式另外要重新開啟。
+
+// dropKeyboardSettingsCache 只刪「系統設定 → 鍵盤」的。
+func dropKeyboardSettingsCache() { dropInputSourceCaches("com.apple.Keyboard-Settings.extension") }
+
+// dropAllInputSourceCaches 在輸入法變多時（第一次安裝、加入一種）刪每個程式的。
+func dropAllInputSourceCaches() { dropInputSourceCaches("*") }
+
+// renewInputSourceCaches 在 App 換好、向系統登記之前呼叫。更新時（first 為 false）只刪還沒有這一版每一種輸入法的：之前安裝時
+// 沒清到的，以及更新才多出來的輸入法。系統只比對輸入法資料夾等處的時間，不看清單的內容，重新登入或開機前不會發現。
+func renewInputSourceCaches(first bool) {
+	if first {
+		dropAllInputSourceCaches()
+		return
+	}
+	lists, _ := filepath.Glob(filepath.Join(userCacheDir(), "*", "com.apple.IntlDataCache.le.kbdx"))
+	for _, list := range lists {
+		b, err := os.ReadFile(list)
+		if err == nil && slices.ContainsFunc(product.InputMethods, func(m product.InputMethod) bool { return !bytes.Contains(b, []byte(m.MacMode())) }) {
+			dropInputSourceCaches(filepath.Base(filepath.Dir(list)))
+		}
+	}
+}
+
+func dropInputSourceCaches(app string) {
+	dir := userCacheDir()
+	if !filepath.IsAbs(dir) {
+		return
+	}
+	files, _ := filepath.Glob(filepath.Join(dir, app, "com.apple.IntlDataCache.le*"))
+	for _, file := range files {
+		if err := os.Remove(file); err != nil && !os.IsNotExist(err) {
+			fmt.Fprintln(os.Stderr, product.ID+"-update: 無法清除系統的輸入來源快取：", err)
+		}
+	}
+}
+
+// userCacheDir 是這個帳號的暫存快取目錄（/var/folders/…/C）。測試替換用。
+var userCacheDir = func() string {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	out, _ := exec.CommandContext(ctx, "/usr/bin/getconf", "DARWIN_USER_CACHE_DIR").Output()
+	return strings.TrimSpace(string(out))
 }

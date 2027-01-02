@@ -35,12 +35,27 @@
 #include "panel.h"
 #include "update_guard.h"
 #include "session.h"
+#if defined(ZC_FLATPAK) && ZC_FLATPAK
+#include "tray-icons.h"
+#endif
 #include "shift.h"
 #include "context.h"
+#include "product.h"
+#ifndef ZC_PRODUCT_ZIGEN
+#include "../../../cmd/0c-server/native/x11_caps.h"
+#endif
 
 namespace {
 
-FCITX_DEFINE_LOG_CATEGORY(zuin_log, "zuin");
+// 兩套外殼（靈犀注音、靈犀字根）會載入同一個 Fcitx5 行程：在 Fcitx5 裡登記的名稱都以產品分開，
+// 同名的屬性與動作後載入的那一套會登記失敗。靈犀注音沿用原本的 zuin。
+#ifdef ZC_PRODUCT_ZIGEN
+#define SHELL_NAME "0c-zigen"
+#else
+#define SHELL_NAME "zuin"
+#endif
+
+FCITX_DEFINE_LOG_CATEGORY(zuin_log, SHELL_NAME);
 #define ZUIN_WARN() FCITX_LOGC(zuin_log, Warn)
 
 FCITX_CONFIGURATION(
@@ -57,11 +72,14 @@ class ZuinState : public fcitx::InputContextProperty {
 public:
     ZuinState(zuin::Client &client, zuin::Trace &trace, bool contextEnabled) : session(client, &trace, contextEnabled) {}
     zuin::Session session;
+    zuin::PreviewKeys previewKeys;
     zuin::ShiftTap rightShift, leftShift;
     bool leftShiftOwned = false; // 這次左 Shift 按下時設定為開啟，由外殼處理到放開為止
     int leftShiftTapMs = 300;    // 這次左 Shift 按下時引擎回報的單按門檻
     zuin::DocumentContext context;
     bool active = false;
+    bool justUnlocked = false; // XKB 已解除，排隊中的舊按鍵仍可能帶 Lock（#477）
+    bool kindWarned = false; // 這次切過來已經提示過「無法使用」
     bool shownEnglish = false; // 狀態區（中／英圖示）最近一次畫的模式
 };
 
@@ -103,6 +121,24 @@ private:
     ZuinEngine *engine_;
     int id_;
 };
+
+// 登記檔的檔名（輸入法 ID）對應引擎的種類；空字串是注音。靈犀字根的檔名是「0c-」加種類（internal/product 的測試核對）。
+// noTableOf 是碼表由使用者匯入的種類（docs/zigen-tables.md）打不出字時的說明，接在輸入法名稱後面；其他種類是空字串。
+#ifdef ZC_PRODUCT_ZIGEN
+std::string kindOf(const fcitx::InputMethodEntry &entry) {
+    const auto &id = entry.uniqueName();
+    return id.starts_with("0c-") ? id.substr(3) : id;
+}
+std::string iconOf(const fcitx::InputMethodEntry &entry) { return SHELL_NAME "-" + kindOf(entry); }
+std::string noTableOf(const fcitx::InputMethodEntry &entry) {
+    if (kindOf(entry) == "dayi") { return ZC_PRODUCT_NO_DAYI; }
+    return std::string(ZC_PRODUCT_TABLE_KINDS).find(" " + kindOf(entry) + " ") == std::string::npos ? "" : ZC_PRODUCT_NO_TABLE;
+}
+#else
+std::string kindOf(const fcitx::InputMethodEntry &) { return ""; }
+std::string iconOf(const fcitx::InputMethodEntry &) { return "0c-zhuyin"; }
+std::string noTableOf(const fcitx::InputMethodEntry &) { return ""; }
+#endif
 
 // toKey 把 Fcitx 的按鍵轉成協定的 Key；不該交給輸入法的按鍵回傳空字串。
 std::string toKey(const fcitx::Key &key) {
@@ -170,6 +206,24 @@ fcitx::TextFormatFlags styleOf(const zuin::PreeditStyle &look) {
     return flags;
 }
 
+#ifndef ZC_PRODUCT_ZIGEN
+bool localX11(fcitx::InputContext *ic) {
+    if (!ic->hasFocus() || !zc_x11_local()) { return false; }
+    const auto &display = ic->display();
+    return display.empty() || display == "x11:" || display == std::string("x11:") + std::getenv("DISPLAY");
+}
+
+// Fcitx5 的 Other 也用於跨欄位同步；FocusIn、密碼欄位切換和重載群組都不能當成主動改選。
+bool selectedByUser(const fcitx::InputContextEvent &event, const fcitx::InputMethodEntry &entry) {
+    if (event.type() != fcitx::EventType::InputContextSwitchInputMethod) { return false; }
+    const auto &change = static_cast<const fcitx::InputContextSwitchInputMethodEvent &>(event);
+    if (change.oldInputMethod().empty() || change.oldInputMethod() == entry.uniqueName()) { return false; }
+    using R = fcitx::InputMethodSwitchedReason;
+    const auto reason = change.reason();
+    return reason == R::Trigger || reason == R::AltTrigger || reason == R::Activate || reason == R::Enumerate;
+}
+#endif
+
 class ZuinEngine : public fcitx::InputMethodEngineV2 {
 public:
     explicit ZuinEngine(fcitx::Instance *instance)
@@ -178,7 +232,7 @@ public:
           // document-context off 關閉，ZUIN_DOCUMENT_CONTEXT=0 只供排錯時讓外殼完全不追蹤。
           documentContextEnabled_(!(std::getenv("ZUIN_DOCUMENT_CONTEXT") && std::string(std::getenv("ZUIN_DOCUMENT_CONTEXT")) == "0")),
           factory_([this](fcitx::InputContext &) { return new ZuinState(client_, trace_, documentContextEnabled_); }) {
-        instance_->inputContextManager().registerProperty("zuinState", &factory_);
+        instance_->inputContextManager().registerProperty(SHELL_NAME "State", &factory_);
         surroundingWatcher_ = instance_->watchEvent(fcitx::EventType::InputContextSurroundingTextUpdated,
             fcitx::EventWatcherPhase::Default, [this](fcitx::Event &event) {
                 auto *ic = static_cast<fcitx::InputContextEvent &>(event).inputContext();
@@ -221,7 +275,7 @@ public:
         setConfig(config);
     }
 
-    void keyEvent(const fcitx::InputMethodEntry &, fcitx::KeyEvent &event) override {
+    void keyEvent(const fcitx::InputMethodEntry &entry, fcitx::KeyEvent &event) override {
         auto *ic = event.inputContext();
         auto *s = state(ic);
         auto &session = s->session;
@@ -266,7 +320,8 @@ public:
             const bool capsKey = event.key().sym() == FcitxKey_Caps_Lock;
             const bool locked = event.rawKey().states().test(fcitx::KeyState::CapsLock);
             const bool on = capsKey ? !locked : locked;
-            if (session.capsNeedsSync(on, !capsKey)) {
+            if (!locked || capsKey) { s->justUnlocked = false; }
+            if (!s->justUnlocked && session.capsNeedsSync(on, !capsKey)) {
                 s->context.clear(); syncContext(ic);
                 const bool before = s->shownEnglish;
                 auto snap = session.capsLock(on);
@@ -300,7 +355,12 @@ public:
             }
         }
         std::string key = toKey(typed);
-        if (key.empty()) {
+        const bool shiftOnly = raw.test(fcitx::KeyState::Shift) &&
+            !raw.testAny(fcitx::KeyStates{fcitx::KeyState::Ctrl, fcitx::KeyState::Alt, fcitx::KeyState::Super,
+                                          fcitx::KeyState::Hyper, fcitx::KeyState::Mod5, fcitx::KeyState::Super2,
+                                          fcitx::KeyState::Hyper2, fcitx::KeyState::Meta});
+        const int previewId = s->previewKeys.match(event.rawKey().code(), shiftOnly);
+        if (key.empty() && previewId < 0) {
             session.bypassed();
             std::string boundary;
             switch (event.key().sym()) {
@@ -337,10 +397,19 @@ public:
         key = zuin::styleKey(key, event.rawKey().states().test(fcitx::KeyState::Shift), [&] { return session.styleShiftSpace(); });
         key = zuin::vocabKey(key, event.rawKey().states().test(fcitx::KeyState::Shift), [&] { return session.vocabKeys(); });
         syncContext(ic);
-        zuin::Snapshot snap = session.key(key);
+        zuin::Snapshot snap = previewId >= 0 ? session.handle({{"type", "select"}, {"index", previewId}})
+                                             : session.key(key);
         if (snap.reconnected || !snap.handled || !snap.ok) { s->context.clear(); }
         if (!snap.ok) { // server 不可用：放行按鍵，不得卡住應用程式
-            ZUIN_WARN() << "0c-server 不可用，放行按鍵";
+            if (session.kindUnavailable()) {
+                if (!s->kindWarned) {
+                    if (noTableOf(entry).empty()) { instance_->showInputMethodInformation(ic); } // 切換提示寫「無法使用」（subMode）
+                    else { showNoTable(entry, ic); }
+                }
+                s->kindWarned = true;
+                return;
+            }
+            ZUIN_WARN() << ZC_PRODUCT_ID "-server 不可用，放行按鍵";
             return;
         }
         render(ic, snap); // 先送出提交的文字，再決定是否把按鍵交還應用程式，順序才不會顛倒
@@ -349,16 +418,23 @@ public:
         }
     }
 
-    // 切換提示「靈犀（注音）」的括號裡（#357）：中文模式照鍵盤排列寫「注音」、「拼音」（#324）或「倉頡」，簡體輸出（#169）時加「・簡體輸出」。
-    std::string subMode(const fcitx::InputMethodEntry &, fcitx::InputContext &ic) override {
+    // 切換提示「靈犀（注音）」的括號裡（#357）：中文模式照鍵盤排列寫「注音」或「拼音」（#324），簡體輸出（#169）時加「・簡體輸出」。
+    // 靈犀字根的輸入法名稱已經寫了是哪一種，括號裡只寫「中文」。
+    std::string subMode(const fcitx::InputMethodEntry &entry, fcitx::InputContext &ic) override {
         auto &session = state(&ic)->session;
+        if (session.kindUnavailable()) { return noTableOf(entry).empty() ? "無法使用" : noTableOf(entry); }
         if (session.english()) { return "英文"; }
-        const std::string name = session.pinyin() ? "拼音" : session.cangjie() ? "倉頡" : "注音";
+        const std::string name = !kindOf(entry).empty() ? "中文" : session.pinyin() ? "拼音" : "注音";
         return simplified_ ? name + "・簡體輸出" : name;
     }
 
-    std::string subModeIconImpl(const fcitx::InputMethodEntry &, fcitx::InputContext &ic) override {
-        return state(&ic)->session.english() ? "0c-english" : "0c-zhuyin";
+    std::string subModeIconImpl(const fcitx::InputMethodEntry &entry, fcitx::InputContext &ic) override {
+        auto icon = state(&ic)->session.english() ? ZC_PRODUCT_ENGLISH_ICON : iconOf(entry);
+#if defined(ZC_FLATPAK) && ZC_FLATPAK
+        return trayIcons_.resolve(icon);
+#else
+        return icon;
+#endif
     }
 
     // GNOME Kimpanel always prefers a nonempty label= hint over the supplied icon.
@@ -380,8 +456,19 @@ public:
         auto *ic = event.inputContext();
         auto *s = state(ic);
         s->rightShift.reset(); s->leftShift.reset(); s->leftShiftOwned = false;
-        s->active = true; s->context.clear(); syncContext(ic);
-        auto snap = s->session.activate();
+        s->active = true; s->context.clear();
+        s->session.setKind(kindOf(entry)); s->kindWarned = false;
+        syncContext(ic);
+        s->justUnlocked = false;
+        bool selected = false;
+#ifndef ZC_PRODUCT_ZIGEN
+        // 沒有連線且大寫沒開時，不為了查選項啟動引擎。
+        selected = selectedByUser(event, entry) && localX11(ic) && (client_.connected() || zc_x11_caps(false));
+#endif
+        auto snap = s->session.activate(selected);
+#ifndef ZC_PRODUCT_ZIGEN
+        if (selected) { s->justUnlocked = s->session.clearCapsAfterSwitch(snap, zc_x11_caps_off); }
+#endif
         if (snap.ok) { render(ic, snap); }
         placeActions(ic);
         if (std::chrono::steady_clock::now() - refreshed_ > std::chrono::minutes(1)) { runUpdater({}); }
@@ -422,6 +509,9 @@ public:
     }
 
 private:
+#if defined(ZC_FLATPAK) && ZC_FLATPAK
+    ZeroCTrayIcons trayIcons_;
+#endif
     static int64_t nowMs() {
         return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
     }
@@ -436,6 +526,12 @@ private:
         s->context.clear(); syncContext(ic);
         auto snap = s->session.toggle();
         if (!snap.ok) { return; }
+#ifndef ZC_PRODUCT_ZIGEN
+        // 第一鍵就是 Shift 時外殼還不知道起始模式，以這次切換的目標為準（#477）。
+        if (localX11(ic)) {
+            s->justUnlocked = s->session.clearCapsAfterSwitch(snap, zc_x11_caps_off);
+        }
+#endif
         render(ic, snap);
         s->shownEnglish = s->session.english();
         ic->updateUserInterface(fcitx::UserInterfaceComponent::StatusArea);
@@ -500,9 +596,24 @@ private:
     }
 
     void clear(fcitx::InputContext *ic) {
+        state(ic)->previewKeys.update({});
         ic->inputPanel().reset();
         ic->updatePreedit();
         ic->updateUserInterface(fcitx::UserInterfaceComponent::InputPanel);
+    }
+
+    // 沒有碼表時在輸入框旁寫出要到哪裡匯入。框架的切換提示一秒就收，這一句看不完，所以自己顯示四秒；切走時 deactivate 會清掉。
+    void showNoTable(const fcitx::InputMethodEntry &entry, fcitx::InputContext *ic) {
+        const std::string text = entry.name() + noTableOf(entry);
+        ic->inputPanel().reset();
+        ic->inputPanel().setAuxUp(fcitx::Text(text));
+        ic->updateUserInterface(fcitx::UserInterfaceComponent::InputPanel);
+        noTableTimer_ = instance_->eventLoop().addTimeEvent(CLOCK_MONOTONIC, fcitx::now(CLOCK_MONOTONIC) + 4000000, 100000,
+            [this, text, watched = ic->watch()](fcitx::EventSourceTime *, uint64_t) {
+                auto *ic = watched.get();
+                if (ic && ic->inputPanel().auxUp().toString() == text) { clear(ic); }
+                return true;
+            });
     }
 
     // 送出文字（render 與切換輸入法時的 deactivate 共用）。網址欄位先清掉應用程式畫的組字再送出，
@@ -549,6 +660,7 @@ private:
         const auto aux = zuin::panelAux(snap, clientPreedit); // 通知、Tab 補全、候選標題與頁碼
         if (!aux.up.empty()) { panel.setAuxUp(fcitx::Text(aux.up)); }
         if (!aux.down.empty()) { panel.setAuxDown(fcitx::Text(aux.down)); }
+        state(ic)->previewKeys.update(snap);
         if (!snap.candidates.empty()) {
             auto list = std::make_unique<fcitx::CommonCandidateList>();
             const bool horizontal = snap.columns > 5;
@@ -587,11 +699,11 @@ private:
     // 以前的子選單因此像是「按了沒反應」。動作一律交給 0c-update，在背景執行緒執行，完成後重新讀取狀態；輸入不會因此等待。
     void setupMenu() {
         auto &ui = instance_->userInterfaceManager();
-        openSettings_.setShortText("⚙ 靈犀注音設定");
-        ui.registerAction("zuin-settings", &openSettings_);
-        ui.registerAction("zuin-status", &status_);
+        openSettings_.setShortText("⚙ " ZC_PRODUCT_SETTINGS);
+        ui.registerAction(SHELL_NAME "-settings", &openSettings_);
+        ui.registerAction(SHELL_NAME "-status", &status_);
         vocab_.setShortText(zuin::vocabLabel);
-        ui.registerAction("zuin-vocab", &vocab_);
+        ui.registerAction(SHELL_NAME "-vocab", &vocab_);
         auto on = [this](fcitx::SimpleAction &a, auto args) {
             a.connect<fcitx::SimpleAction::Activated>([this, args](fcitx::InputContext *) { runUpdater(args()); });
         };
@@ -599,7 +711,7 @@ private:
         vocab_.connect<fcitx::SimpleAction::Activated>([this](fcitx::InputContext *) { openSettings(true); });
         simplifiedAction_.setShortText(zuin::simplifiedLabel);
         simplifiedAction_.setCheckable(true);
-        ui.registerAction("zuin-simplified", &simplifiedAction_);
+        ui.registerAction(SHELL_NAME "-simplified", &simplifiedAction_);
         simplifiedAction_.connect<fcitx::SimpleAction::Activated>([this](fcitx::InputContext *ic) { toggleSimplified(ic); });
         on(status_, [this] { return zuin::statusCommand(update_); });
         update_ = zuin::readStatus(std::string()); // 第一次查詢前：套件管理員模式也不顯示更新列
@@ -754,7 +866,7 @@ private:
         }
         const bool fallback = u.selectionState == "fallback" || u.punctuationState == "fallback";
         // 設定列：開啟失敗時顯示原因（點此重試）；否則模型退回時加註。
-        std::string settings = "⚙ 靈犀注音設定";
+        std::string settings = "⚙ " ZC_PRODUCT_SETTINGS;
         if (!settingsFailure_.empty()) { settings += "（" + settingsFailure_ + "，點此重試）"; }
         else if (fallback) { settings += "（模型已退回）"; }
         openSettings_.setShortText(settings);
@@ -787,6 +899,7 @@ private:
     bool simplified_ = false;     // 「輸出簡體字」目前的狀態（#169）：快照、0c-update status 與選單切換更新
     bool simplifiedLive_ = false; // 引擎能即時切換（看過 output_simplified_live）
     std::unique_ptr<fcitx::EventSourceTime> modelTimer_;
+    std::unique_ptr<fcitx::EventSourceTime> noTableTimer_; // showNoTable
     bool querying_ = false, commandRunning_ = false;
     uint64_t querySequence_ = 0;
     std::string updateFailure_, settingsFailure_, vocabFailure_;

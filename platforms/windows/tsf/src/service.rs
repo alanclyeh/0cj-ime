@@ -9,25 +9,29 @@ use serde_json::json;
 use windows::Win32::Foundation::{E_INVALIDARG, HWND, LPARAM, RECT, WPARAM};
 use windows::Win32::System::Diagnostics::Debug::MessageBeep;
 use windows::Win32::System::Variant::{VariantClear, VT_I4};
+use windows::Win32::UI::Input::KeyboardAndMouse::HKL;
 use windows::Win32::UI::TextServices::{
     IEnumTfDisplayAttributeInfo, ITfCompartment,
     ITfCompartmentEventSink, ITfCompartmentEventSink_Impl, ITfCompartmentMgr, ITfComposition,
     ITfCompositionSink, ITfCompositionSink_Impl, ITfContext, ITfContextView,
     ITfDisplayAttributeInfo, ITfDisplayAttributeProvider, ITfDisplayAttributeProvider_Impl,
-    ITfDocumentMgr, ITfKeyEventSink, ITfKeyEventSink_Impl, ITfKeystrokeMgr, ITfLangBarItem,
+    ITfDocumentMgr, ITfInputProcessorProfileActivationSink,
+    ITfInputProcessorProfileActivationSink_Impl, ITfKeyEventSink, ITfKeyEventSink_Impl, ITfKeystrokeMgr, ITfLangBarItem,
     ITfLangBarItemButton, ITfLangBarItemMgr, ITfSource, ITfTextInputProcessor,
     ITfTextInputProcessorEx, ITfTextInputProcessorEx_Impl, ITfTextInputProcessor_Impl,
     ITfTextLayoutSink, ITfTextLayoutSink_Impl, ITfThreadMgr, ITfThreadMgrEventSink,
     ITfThreadMgrEventSink_Impl, ITfUIElementMgr, TfLayoutCode, GUID_COMPARTMENT_KEYBOARD_OPENCLOSE,
-    TF_INVALID_COOKIE, TF_LC_DESTROY, TF_TMAE_COMLESS, TF_TMAE_SECUREMODE, TF_TMAE_UIELEMENTENABLEDONLY,
+    TF_INVALID_COOKIE, TF_IPSINK_FLAG_ACTIVE, TF_LC_DESTROY, TF_TMAE_COMLESS, TF_TMAE_SECUREMODE, TF_TMAE_UIELEMENTENABLEDONLY,
 };
 use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowThreadProcessId, MB_OK};
 use windows_core::{implement, ComObject, IUnknownImpl, Interface, Ref, BOOL, GUID};
 use zuin_win_common::{has_content, notice_expires, UiCandidate, UiMessage, NOTICE_MS};
 
 use crate::candidate::CandidateWindow;
+use crate::caps::Unlock;
 use crate::cuas::{Cuas, Win32Cuas};
 use crate::displayattr::{AttributeEnum, InputAttribute, KINDS};
+use crate::kind::Kind;
 use crate::log::{zdebug, zlog};
 use crate::session::{Session, Snapshot};
 use crate::ui::UiClient;
@@ -42,7 +46,8 @@ use crate::{caret, click, context, edit, keys, privacy};
     ITfThreadMgrEventSink,
     ITfDisplayAttributeProvider,
     ITfTextLayoutSink,
-    ITfCompartmentEventSink
+    ITfCompartmentEventSink,
+    ITfInputProcessorProfileActivationSink
 )]
 pub struct TextService {
     state: RefCell<State>,
@@ -118,6 +123,7 @@ struct State {
     thread_mgr: Option<ITfThreadMgr>,
     client_id: u32,
     thread_mgr_cookie: u32,
+    profile_cookie: u32,
     composition: Option<ITfComposition>,
     ending_composition: Rc<Cell<bool>>,
     session: Session,
@@ -128,6 +134,7 @@ struct State {
     completing: Option<CompletingState>,
     /// 攔下重排的快捷鍵，等它從訊息佇列回來（#66）。
     pending_repost: Option<PendingRepost>,
+    pending_unlock: Option<Unlock>, // #477：只等 Ctrl＋Space 放開
     composing: bool,
     preedit_applied: bool,
     attr_atoms: [u32; KINDS.len()],
@@ -326,6 +333,18 @@ impl State {
         keys::simplified_hotkey(vk) && self.session.available() && self.session.simplified_hotkey()
     }
 
+    /// #156：鍵標屬於目前這頁，送給引擎的是該項目的 ID。未定位、換欄位或沒這個鍵標都照原鍵處理。
+    fn preview_selection(&mut self, ctx: Option<&ITfContext>, vk: u32, lparam: isize) -> Option<i64> {
+        let shown = self.shown.as_ref()?;
+        let m = &shown.message;
+        if !m.preview || !m.show || Some(&shown.ctx) != ctx || !keys::shift_down() || keys::modifier_down() {
+            return None;
+        }
+        let key = keys::number_row_key(vk, lparam)?;
+        let id = m.candidates.iter().find(|c| c.key.as_deref() == Some(key))?.id;
+        self.session.available().then_some(id)
+    }
+
     fn test_simplified_hotkey(&mut self, vk: u32) -> bool {
         let decision = self.simplified_hotkey(vk);
         self.hotkey_tested.record(vk, decision);
@@ -354,7 +373,8 @@ impl State {
         config.toggles(side) && self.tap(side).tap(modified, mouse, now, config.tap_ms)
     }
 
-    fn reset_shift(&mut self) {
+    fn reset_mode_keys(&mut self) {
+        self.pending_unlock = None;
         self.right_shift = keys::ShiftTap::default();
         self.left_shift = keys::ShiftTap::default();
     }
@@ -368,12 +388,14 @@ impl TextService {
                 thread_mgr: None,
                 client_id: 0,
                 thread_mgr_cookie: TF_INVALID_COOKIE,
+                profile_cookie: TF_INVALID_COOKIE,
                 composition: None,
                 ending_composition: Rc::new(Cell::new(false)),
                 session: Session::new(),
                 cuas: Rc::new(Win32Cuas),
                 completing: None,
                 pending_repost: None,
+                pending_unlock: None,
                 composing: false,
                 preedit_applied: false,
                 attr_atoms: [0; KINDS.len()],
@@ -442,8 +464,33 @@ impl TextService_Impl {
     /// 輸入指示器按鈕的左鍵：切換中英（同右 Shift 單按）。
     pub(crate) fn toggle_mode(&self) {
         let ctx = self.focused_context();
-        let snapshot = self.state.borrow_mut().session.toggle();
-        self.present(ctx.as_ref(), &snapshot);
+        self.manual_toggle(ctx.as_ref(), false);
+    }
+
+    /// 三個明確的切換入口共用。狀態只在使用者切換這一刻判斷，重畫、重新啟用和引擎重連本身不送鍵。
+    fn manual_toggle(&self, ctx: Option<&ITfContext>, hotkey: bool) {
+        let locked = keys::caps_lock_on();
+        let window = if locked { Unlock::foreground() } else { None };
+        let snapshot = {
+            let mut st = self.state.borrow_mut();
+            st.pending_unlock = None;
+            st.session.toggle_with_caps(locked)
+        };
+        if snapshot.turn_caps_off && ctx.is_some() && !self.state.borrow().secure {
+            let waiting = window.and_then(|request| request.attempt(hotkey));
+            self.state.borrow_mut().pending_unlock = waiting;
+        }
+        self.present(ctx, &snapshot);
+    }
+
+    fn release_hotkey(&self, vk: u32) {
+        let request = self.state.borrow_mut().pending_unlock.take();
+        if let Some(request) = request {
+            if !self.state.borrow().session.english() {
+                let waiting = request.release(vk);
+                self.state.borrow_mut().pending_unlock = waiting;
+            }
+        }
     }
 
     /// 選單的「輸出簡體字」（#169）：在這個程式的 session 請引擎即時切換，組字不動；快照帶的提示
@@ -503,7 +550,7 @@ impl TextService_Impl {
             (st.secure, st.client_id, st.ui_less)
         };
         if !secure && privacy::hotkey_allowed(ctx.as_ref(), client, ui_less) {
-            self.toggle_mode();
+            self.manual_toggle(ctx.as_ref(), true);
         }
     }
 
@@ -557,7 +604,13 @@ impl TextService_Impl {
     fn sync_langbar(&self) {
         let st = self.state.borrow();
         if let Some((_, button)) = st.langbar.as_ref() {
-            crate::langbar::set_state(button, st.session.english(), st.session.simplified());
+            crate::langbar::set_state(
+                button,
+                st.session.kind(),
+                st.session.unavailable(),
+                st.session.english(),
+                st.session.simplified(),
+            );
         }
     }
 
@@ -664,9 +717,13 @@ impl TextService_Impl {
             page: snapshot.page + 1,
             pages: snapshot.pages,
             columns: snapshot.columns,
+            auto_listed: snapshot.auto_listed,
+            preview: snapshot.preview,
+            step_keys: snapshot.step_keys,
             kind: snapshot.candidate_kind.clone(),
             title: snapshot.candidate_title.clone(),
             suggestion: snapshot.suggestion.clone(),
+            suggestion_right: snapshot.suggestion_right,
             notice,
             marking: snapshot.marking(),
             reading,
@@ -927,7 +984,7 @@ impl TextService_Impl {
         self.present_in_edit(Some(&ctx), &snapshot, edit::Request::InEdit(ec));
     }
 
-    /// 新組字的第一鍵之前：游標仍緊接著剛提交的文字，才讓引擎以它作為前文。
+    /// 每段新組字的第一鍵之前：游標仍緊接著剛提交的文字，才讓引擎以它作為前文。
     fn confirm_document_context(&self, ctx: Option<&ITfContext>) {
         let (composing, client) = {
             let st = self.state.borrow();
@@ -945,7 +1002,7 @@ impl TextService_Impl {
         self.state
             .borrow_mut()
             .session
-            .confirm_context(id, confirmed);
+            .confirm_context(id, commit, confirmed);
     }
 
     /// 沒在組字的注音模式按鍵可能開始新組字：讀游標前一個字是不是阿拉伯數字（#337）。英文模式打的數字不經過引擎，
@@ -1206,17 +1263,20 @@ impl TextService_Impl {
         self.forget_candidates();
         let changed = {
             let mut st = self.state.borrow_mut();
-            st.reset_shift();
+            st.reset_mode_keys();
             st.session.reset();
             st.selection = None;
             st.ui.hide();
+            if focused {
+                st.session.check_kind();
+            }
             // 全部共用（#115）時別的程式可能已經切換：引擎在執行就重新問，中／英指示跟著換（不為此啟動引擎）。
             // 「輸出簡體字」也可能剛在設定程式或別的程式切換過（#169）：指示器的「简」跟著換。焦點離開文件（focus 為
             // NULL）時不問；SIMPLIFIED_FRESH 之內剛從引擎得知（剛打字、同一次點擊的前一次焦點變化）也不問，
             // 不在宿主的 UI 執行緒上每次多一次同步 IPC。開選單時另外照常確認（recheck_simplified）。
             let mode = st.session.learn_mode(false);
             let simplified = focused && st.session.refresh_simplified_after(SIMPLIFIED_FRESH);
-            mode || simplified
+            mode || simplified || st.session.kind() != Kind::Zhuyin
         };
         if changed {
             self.sync_langbar();
@@ -1256,7 +1316,7 @@ impl TextService_Impl {
         }
         self.forget_candidates();
         let mut st = self.state.borrow_mut();
-        st.reset_shift();
+        st.reset_mode_keys();
         st.selection = None;
         st.eaten.clear();
         st.ui.hide();
@@ -1383,6 +1443,22 @@ impl TextService_Impl {
     /// 文件留著畫面上的字（引擎沒回應，不學習），清掉外殼狀態與重播紀錄，程式接著改的是一般文字，之後也不會再放回來。
     /// Shift 等修飾鍵、鎖定鍵與 IME 控制鍵本來就在組字中直接交給程式（#106），不結束組字。
     fn release_to_host(&self, ctx: Option<&ITfContext>, vk: u32) {
+        self.end_before_host_key(ctx, vk, "引擎沒有處理");
+    }
+
+    /// #401：Chromium 的視窗組字中，程式取出了一個還是原本鍵碼的 WM_KEYDOWN（click.rs 的 hook；輸入法吃下的鍵不會
+    /// 這樣出現），而這個鍵組字中我們一定會吃：TSF 沒有問過我們就要把它交給程式。跟 release_to_host 一樣先照畫面
+    /// 結束組字，程式接著改的是一般文字。TSF 問過、我們決定不吃的鍵當時就已經結束組字，不會走到這裡。
+    /// 套用快照、請相容層完成組字的途中或狀態正被借用時不動。
+    pub(crate) fn key_bypassed(&self, vk: u32, lparam: isize) {
+        if self.applying.get() != 0 || !self.state.try_borrow_mut().is_ok_and(|st| st.composing) || !self.wants_key(vk, lparam) {
+            return;
+        }
+        let ctx = self.state.borrow().click_context.clone();
+        self.end_before_host_key(ctx.as_ref(), vk, "沒有經過輸入法");
+    }
+
+    fn end_before_host_key(&self, ctx: Option<&ITfContext>, vk: u32, why: &str) {
         if keys::is_modifier(vk) || keys::is_lock_or_ime(vk) {
             return;
         }
@@ -1394,7 +1470,7 @@ impl TextService_Impl {
             }
             (st.composition.clone(), st.client_id, st.ending_composition.clone())
         };
-        zlog!("組字中的按鍵交給程式（引擎沒有處理）：照畫面結束組字、不再重播 exe={}", crate::log::exe_name());
+        zlog!("組字中的按鍵交給程式（{why}）：照畫面結束組字、不再重播 exe={}", crate::log::exe_name());
         if let Some(composition) = composition {
             // 結束在組字範圍本身的 context（宿主可能已經把組字搬到別的文件）；拿不到才用這一鍵的。
             let target = unsafe { composition.GetRange().and_then(|r| r.GetContext()).ok() }.or_else(|| ctx.cloned());
@@ -1500,10 +1576,38 @@ impl TextService_Impl {
         };
         zdebug!("Shift 放開 side={:?} toggle={}", side, toggle);
         if toggle {
-            let snapshot = self.state.borrow_mut().session.toggle();
-            self.present(ctx, &snapshot);
+            self.manual_toggle(ctx, false);
         }
         toggle
+    }
+
+    fn finish_key(&self, ctx: Option<&ITfContext>, vk: u32, lparam: isize, eaten: bool) -> BOOL {
+        if eaten {
+            click::key_eaten(vk, lparam);
+            self.state.borrow_mut().eaten.insert(vk);
+        } else {
+            self.pass_to_host(ctx, vk, lparam);
+        }
+        eaten.into()
+    }
+
+    /// 按鍵交給程式之前要做的事。OnTestKeyDown 與 OnKeyDown 都要做：新版記事本不先問 OnTestKeyDown，其他宿主多半
+    /// 只來 OnTestKeyDown；做過的第二次沒有作用。
+    fn pass_to_host(&self, ctx: Option<&ITfContext>, vk: u32, lparam: isize) {
+        self.sync_langbar(); // 引擎剛回答開不了這種輸入法時換成「無法使用」
+        self.release_to_host(ctx, vk);
+        self.warn_unavailable(ctx, vk, lparam);
+    }
+
+    /// 引擎開不了這種輸入法時，在第一個打得出字的鍵提示一次。按鍵已經決定交給程式，提示不改變它。
+    fn warn_unavailable(&self, ctx: Option<&ITfContext>, vk: u32, lparam: isize) {
+        if !self.state.borrow().session.unavailable() || keys::modifier_down() || keys::printable(vk, lparam, true).is_none() {
+            return;
+        }
+        let notice = self.state.borrow_mut().session.take_unavailable_notice();
+        if let Some(notice) = notice {
+            self.present(ctx, &Snapshot { ok: true, notices: vec![notice], ..Default::default() });
+        }
     }
 
     fn wants_key(&self, vk: u32, lparam: isize) -> bool {
@@ -1571,6 +1675,11 @@ impl ITfTextInputProcessor_Impl for TextService_Impl {
                 let cookie = source
                     .AdviseSink(&ITfThreadMgrEventSink::IID, &tm_sink)
                     .unwrap_or(TF_INVALID_COOKIE);
+                // 三種輸入法共用一個 CLSID，互相切換時 TSF 不重新啟用這個物件，只從這裡通知（libIME2 也這樣處理）。
+                let profile_sink: ITfInputProcessorProfileActivationSink = self.to_interface();
+                let profile_cookie = source
+                    .AdviseSink(&ITfInputProcessorProfileActivationSink::IID, &profile_sink)
+                    .unwrap_or(TF_INVALID_COOKIE);
                 // 鍵盤開關（Ctrl＋Space，#117）；拿不到就只是沒有這個熱鍵。啟用時先設成開（#257），再註冊通知，
                 // 自己這次設定不會被當成熱鍵。
                 let openclose = tm
@@ -1603,6 +1712,7 @@ impl ITfTextInputProcessor_Impl for TextService_Impl {
                 st.thread_mgr = Some(tm);
                 st.client_id = tid;
                 st.thread_mgr_cookie = cookie;
+                st.profile_cookie = profile_cookie;
                 st.attr_atoms = atom;
                 st.openclose = openclose;
                 st.openclose_value = openclose_value;
@@ -1619,6 +1729,12 @@ impl ITfTextInputProcessor_Impl for TextService_Impl {
                 st.ui.set_elements(elements);
                 // 新開的程式從開始時的中英模式起（#160）：引擎已在執行就先問，中／英指示一開始就對；不為此啟動引擎。
                 st.session.learn_mode(false);
+                if let Some(kind) = Kind::active() {
+                    st.session.set_kind(kind);
+                }
+                st.session.check_kind();
+                let kind = st.session.kind();
+                let unavailable = st.session.unavailable();
                 let english = st.session.english();
                 let simplified = st.session.simplified();
                 drop(st);
@@ -1629,6 +1745,8 @@ impl ITfTextInputProcessor_Impl for TextService_Impl {
                     let simplify = self.to_object();
                     let recheck = self.to_object();
                     let button = crate::langbar::LangBarButton::create(
+                        kind,
+                        unavailable,
                         english,
                         simplified,
                         Box::new(move || service.toggle_mode()),
@@ -1643,9 +1761,10 @@ impl ITfTextInputProcessor_Impl for TextService_Impl {
                 }
             }
             zlog!(
-                "activate 完成 exe={} tid={} ui_less={}{}",
+                "activate 完成 exe={} tid={} {} ui_less={}{}",
                 crate::log::exe_name(),
                 tid,
+                self.state.borrow().session.kind().name(),
                 self.state.borrow().ui_less,
                 match opened {
                     Some((before, after)) if before != after => format!(" 鍵盤開關 {} -> {}", before, after),
@@ -1662,7 +1781,7 @@ impl ITfTextInputProcessor_Impl for TextService_Impl {
             self.finish_on_blur(ctx.as_ref());
             self.forget_candidates();
             click::forget(self);
-            let (tm, tid, cookie) = {
+            let (tm, tid, cookies) = {
                 let mut st = self.state.borrow_mut();
                 st.click_context = None;
                 st.callback = None;
@@ -1670,11 +1789,11 @@ impl ITfTextInputProcessor_Impl for TextService_Impl {
                 st.composing = false;
                 st.left_from = None;
                 st.eaten.clear();
-                st.reset_shift();
+                st.reset_mode_keys();
                 st.selection = None;
                 st.ui.hide();
                 st.ui.set_elements(None);
-                (st.thread_mgr.take(), st.client_id, st.thread_mgr_cookie)
+                (st.thread_mgr.take(), st.client_id, [st.thread_mgr_cookie, st.profile_cookie])
             };
             let openclose = self.state.borrow_mut().openclose.take();
             if let Some((compartment, cookie)) = openclose {
@@ -1697,8 +1816,8 @@ impl ITfTextInputProcessor_Impl for TextService_Impl {
                     if let Ok(keystrokes) = tm.cast::<ITfKeystrokeMgr>() {
                         let _ = keystrokes.UnadviseKeyEventSink(tid);
                     }
-                    if cookie != TF_INVALID_COOKIE {
-                        if let Ok(source) = tm.cast::<ITfSource>() {
+                    if let Ok(source) = tm.cast::<ITfSource>() {
+                        for cookie in cookies.into_iter().filter(|c| *c != TF_INVALID_COOKIE) {
                             let _ = source.UnadviseSink(cookie);
                         }
                     }
@@ -1736,7 +1855,7 @@ impl ITfKeyEventSink_Impl for TextService_Impl {
             if !foreground.as_bool() {
                 {
                     let mut st = self.state.borrow_mut();
-                    st.reset_shift();
+                    st.reset_mode_keys();
                     st.selection = None;
                     st.ui.hide();
                 }
@@ -1756,6 +1875,7 @@ impl ITfKeyEventSink_Impl for TextService_Impl {
             {
                 // 上一次按鍵的決定不留給這一次（keys::Tested）
                 let mut st = self.state.borrow_mut();
+                st.pending_unlock = None;
                 st.hotkey_tested.forget();
                 st.key_tested.forget();
             }
@@ -1782,6 +1902,10 @@ impl ITfKeyEventSink_Impl for TextService_Impl {
                 zdebug!("OnTestKeyDown vk={} -> 切換簡體字", vk);
                 return Ok(true.into());
             }
+            // 非美式排列可能轉不成 ASCII，須在 commit_before_host_key 之前辨認，不能先送出組字。
+            if self.state.borrow_mut().preview_selection(pic.as_ref(), vk, lparam.0).is_some() {
+                return Ok(true.into());
+            }
             if self.commit_before_host_key(pic.as_ref(), vk, lparam.0, true) {
                 zdebug!("OnTestKeyDown vk={} -> 攔下重排", vk);
                 return Ok(true.into());
@@ -1794,7 +1918,7 @@ impl ITfKeyEventSink_Impl for TextService_Impl {
             };
             zdebug!("OnTestKeyDown vk={} -> {}", wparam.0, wants);
             if !wants {
-                self.release_to_host(pic.as_ref(), vk);
+                self.pass_to_host(pic.as_ref(), vk, lparam.0);
             }
             self.state.borrow_mut().key_tested.record(vk, wants);
             Ok(wants.into())
@@ -1819,6 +1943,7 @@ impl ITfKeyEventSink_Impl for TextService_Impl {
                 return Ok(false.into());
             }
             let vk = wparam.0 as u32;
+            self.release_hotkey(vk);
             if vk == keys::VK_CAPS_LOCK {
                 self.sync_caps(pic.as_ref(), 0); // #173：按下時沒同步到的話（宿主時序不同），放開時一定已切換
             }
@@ -1842,6 +1967,7 @@ impl ITfKeyEventSink_Impl for TextService_Impl {
             // 攔下重排的鍵（#66）：TestKeyDown 已經送出組字並重排，這一次的 OnKeyDown 只吃下，不再判斷。
             {
                 let mut st = self.state.borrow_mut();
+                st.pending_unlock = None;
                 if let Some(p) = st.pending_repost.as_mut().filter(|p| p.vk == vk && !p.key_down_seen) {
                     p.key_down_seen = true;
                     return Ok(true.into());
@@ -1865,6 +1991,13 @@ impl ITfKeyEventSink_Impl for TextService_Impl {
                 zdebug!("OnKeyDown vk={} 切換簡體字 on={} ok={}", vk, on, switched);
                 self.state.borrow_mut().eaten.insert(vk);
                 return Ok(true.into());
+            }
+            // 有些宿主直接送 OnKeyDown。兩個入口都依當前畫面的鍵標判斷，只在這裡選取一次。
+            let selection = self.state.borrow_mut().preview_selection(pic.as_ref(), vk, lparam.0);
+            if let Some(id) = selection {
+                let snapshot = self.state.borrow_mut().session.handle(json!({"type": "select", "index": id}));
+                let eaten = self.present(pic.as_ref(), &snapshot);
+                return Ok(self.finish_key(pic.as_ref(), vk, lparam.0, eaten));
             }
             self.commit_before_host_key(pic.as_ref(), vk, lparam.0, false);
             self.learn_mode(vk);
@@ -1893,7 +2026,7 @@ impl ITfKeyEventSink_Impl for TextService_Impl {
                 if literal_fallback {
                     return Ok(self.type_literal(pic.as_ref(), vk, lparam.0).into());
                 }
-                self.release_to_host(pic.as_ref(), vk);
+                self.pass_to_host(pic.as_ref(), vk, lparam.0);
                 return Ok(false.into());
             }
             let (vocab, english) = {
@@ -1921,12 +2054,7 @@ impl ITfKeyEventSink_Impl for TextService_Impl {
                 eaten = self.type_literal(pic.as_ref(), vk, lparam.0);
             }
             zdebug!("OnKeyDown vk={} handled={}", vk, eaten);
-            if eaten {
-                self.state.borrow_mut().eaten.insert(vk);
-            } else {
-                self.release_to_host(pic.as_ref(), vk);
-            }
-            Ok(eaten.into())
+            Ok(self.finish_key(pic.as_ref(), vk, lparam.0, eaten))
         })
     }
 
@@ -1947,6 +2075,7 @@ impl ITfKeyEventSink_Impl for TextService_Impl {
             if !self.allowed(pic.as_ref()) {
                 return Ok(false.into());
             }
+            self.release_hotkey(wparam.0 as u32);
             if let Some(side) = keys::shift_side(wparam.0 as u32, lparam.0) {
                 // 一般已在 OnTestKeyUp 切換過；宿主沒先問 OnTestKeyUp 就直接呼叫 OnKeyUp 時在這裡切換。
                 self.shift_released(pic.as_ref(), side);
@@ -2071,6 +2200,7 @@ impl ITfThreadMgrEventSink_Impl for TextService_Impl {
         previous: Ref<'_, ITfDocumentMgr>,
     ) -> windows_core::Result<()> {
         crate::guarded("OnSetFocus", || {
+            self.state.borrow_mut().pending_unlock = None;
             let previous = previous.as_ref().and_then(|d| unsafe { d.GetTop().ok() });
             let owner = self.composition_document();
             zdebug!(
@@ -2113,6 +2243,47 @@ impl ITfTextLayoutSink_Impl for TextService_Impl {
                 return Ok(());
             }
             self.requery(pic.as_ref());
+            Ok(())
+        })
+    }
+}
+
+impl TextService_Impl {
+    /// 使用者在同一個 CLSID 的幾種輸入法之間切換：照換欄位收掉原本的組字，之後的按鍵開新種類的 session。
+    fn switch_kind(&self, kind: Kind) {
+        if self.state.borrow().session.kind() == kind {
+            return;
+        }
+        zlog!("換成{}", kind.name());
+        let ctx = self.focused_context();
+        self.leave_document(ctx.as_ref(), false);
+        {
+            let mut st = self.state.borrow_mut();
+            st.session.set_kind(kind);
+            st.session.check_kind();
+        }
+        self.sync_langbar();
+    }
+}
+
+impl ITfInputProcessorProfileActivationSink_Impl for TextService_Impl {
+    fn OnActivated(
+        &self,
+        _profile_type: u32,
+        _langid: u16,
+        clsid: *const GUID,
+        _catid: *const GUID,
+        profile: *const GUID,
+        _hkl: HKL,
+        flags: u32,
+    ) -> windows_core::Result<()> {
+        crate::guarded("OnProfileActivated", || {
+            if clsid.is_null() || profile.is_null() || flags & TF_IPSINK_FLAG_ACTIVE == 0 {
+                return Ok(());
+            }
+            if let Some(kind) = unsafe { Kind::of_profile(&*clsid, &*profile) } {
+                self.switch_kind(kind);
+            }
             Ok(())
         })
     }
@@ -2351,6 +2522,10 @@ mod terminate_host_tests;
 #[cfg(test)]
 #[path = "engine_lost_host_tests.rs"]
 mod engine_lost_host_tests;
+
+#[cfg(test)]
+#[path = "unavailable_host_tests.rs"]
+mod unavailable_host_tests;
 
 #[cfg(test)]
 mod shift_tests {

@@ -22,7 +22,6 @@
 | 推論執行環境：NumPy、ONNX Runtime | BSD-3-Clause、MIT | 符合（Debian main 已收錄） |
 | 詞庫來源（`data/`） | CC BY-SA 4.0、CC BY 4.0、MIT、政府資料開放授權條款第 1 版 | 符合 |
 | 簡體轉換字典（`internal/simplified/opencc`） | Apache-2.0 | 符合 |
-| 倉頡三代碼表（`core/cangjie`，Cangjie3-Plus） | MIT | 符合 |
 | 英文詞表（`data/english`） | SCOWL 授權 | 符合 |
 | 測試資料（`testdata/`） | AGPL-3.0-only | 符合 |
 | Release：英文子包 `assets/data/english/` | SCOWL 授權 | 符合，可由 `data/english` 重建 |
@@ -44,7 +43,8 @@
 | github.com/Microsoft/go-winio | v0.6.2 | MIT | golang-github-microsoft-go-winio |
 | github.com/godbus/dbus/v5 | v5.1.0 | BSD-2-Clause | golang-dbus |
 | github.com/clipperhouse/uax29/v2 | v2.7.0 | MIT（一個測試檔為 Apache-2.0） | golang-github-clipperhouse-uax29 |
-| golang.org/x/sys | v0.10.0 | BSD-3-Clause＋Go 專利授權 | golang-golang-x-sys |
+| golang.org/x/sys | v0.23.0 | BSD-3-Clause＋Go 專利授權 | golang-golang-x-sys |
+| golang.org/x/text | v0.21.0 | BSD-3-Clause＋Go 專利授權 | golang-golang-x-text |
 | github.com/sirupsen/logrus、golang.org/x/mod、golang.org/x/tools | — | MIT、BSD-3-Clause | 已收錄；只在模組圖中，不編進執行檔 |
 
 go-winio 只用於 Windows 的 named pipe，Linux 與 macOS 的執行檔不含。
@@ -81,7 +81,6 @@ go-winio 只用於 Windows 的 named pipe，Linux 與 macOS 的執行檔不含�
 | mcbopomofo、mcbopomofo-rare | MIT |
 | cns11643、moi-places、moi-villages、moe-schools、nhi-hospitals、gov-agencies | 政府資料開放授權條款第 1 版 |
 | opencc | Apache-2.0 |
-| cangjie3-plus | MIT |
 
 政府資料開放授權條款第 1 版只要求署名，允許重製、改作、散布與商業利用，條款第 4 條聲明與 CC BY 4.0 相容。
 
@@ -105,7 +104,7 @@ go-winio 只用於 Windows 的 named pipe，Linux 與 macOS 的執行檔不含�
 
 ### 圖示與圖片
 
-`.github/assets/`、`internal/settingsapp/`、`platforms/settings/icons/`、`platforms/settings/ui/icon.png`、`platforms/linux-fcitx5/icons/`、`platforms/macos/Icon/` 的圖示與截圖為專案自有。SVG 只以名稱指定字型，沒有內嵌字型檔。依 [legal/README.md](README.md) 採 CC BY-SA 4.0，著作權屬 Funmula Co., Limited，條款全文在 [CC-BY-SA-4.0.txt](CC-BY-SA-4.0.txt)。原始檔都在 repo 內：App 圖示的設計原檔是 `.github/assets/logo.svg`（與官網 favicon 相同）；macOS 的 `0c.tiff`、`AppIcon.icns` 由 `platforms/macos/Icon/make_icon.swift`、`make_app_icon.swift` 繪製產生；設定程式與 `internal/settingsapp` 的 PNG、ICO 是同一設計的點陣輸出；fcitx5 狀態列圖示本身就是 SVG。
+`.github/assets/`、`internal/settingsapp/`、`platforms/settings/icons/`、`platforms/settings/ui/icon.png`、`platforms/linux-fcitx5/icons/`、`platforms/macos/Icon/`、`platforms/windows/icons/` 的圖示與截圖為專案自有。SVG 只以名稱指定字型，沒有內嵌字型檔。依 [legal/README.md](README.md) 採 CC BY-SA 4.0，著作權屬 Funmula Co., Limited，條款全文在 [CC-BY-SA-4.0.txt](CC-BY-SA-4.0.txt)。原始檔都在 repo 內：App 圖示的設計原檔是 `.github/assets/logo.svg`（與官網 favicon 相同）；macOS 的 `0c.tiff`、`AppIcon.icns` 由 `platforms/macos/Icon/make_icon.swift`、`make_app_icon.swift` 繪製產生；設定程式與 `internal/settingsapp` 的 PNG、ICO 是同一設計的點陣輸出；fcitx5 狀態列圖示本身就是 SVG，`platforms/windows/icons/` 由它產生。
 
 ## 送 Debian 前的其他事項
 
@@ -113,7 +112,7 @@ go-winio 只用於 Windows 的 named pipe，Linux 與 macOS 的執行檔不含�
 
 - **上游 tarball**：0.2.3 起 `0c-ime-<版本>.tar.xz` 不含模型，可直接當 Debian 的上游 tarball；0c-ime-data 的詞對統計可當 component tarball。0.2.2 以前的 tarball 含模型，要以 `Files-Excluded: models/select models/punct` 重新打包成 `+dfsg` 版本。
 - **自動更新**：Linux 安裝後 `0c-update` 會建立 systemd user timer，從 `s3.biggo.com` 取得已簽章的更新並自行安裝。Debian 套件由 apt 管理更新，需要能在建置或安裝時關閉自動更新與更新提示。
-- **內嵌的第三方副本**：`nlohmann/json.hpp`（Debian：`nlohmann-json3-dev`）、`core/native/third_party/yyjson`、`internal/simplified/opencc` 的 OpenCC 字典（Debian：`opencc` 1.4.2）與 `core/cangjie` 的 Cangjie3-Plus 碼表。Debian 偏好使用系統套件，至少要在 `debian/copyright` 逐一列出。
+- **內嵌的第三方副本**：`nlohmann/json.hpp`（Debian：`nlohmann-json3-dev`）、`core/native/third_party/yyjson` 與 `internal/simplified/opencc` 的 OpenCC 字典（Debian：`opencc` 1.4.2）。Debian 偏好使用系統套件，至少要在 `debian/copyright` 逐一列出。
 - **設定程式**：`platforms/settings` 使用 Tauri 2；`tauri`、`wry`、`tao` 等 crate 目前不在 Debian，要先打包這些 crate，或第一版不含設定程式。
 - **工具鏈與執行相依**：`go.mod` 要求 Go 1.26（Debian sid 為 1.27）；0.9.0 起常駐引擎 `0c-server` 是 C17 程式，建置需要 C 編譯器、`make`、`python3`、`awk` 與 `libssl-dev`（連結 libcrypto），自動更新與網路工作仍由 Go 的 `0c-update` 處理；神經推論 worker（`platforms/neural/qsel`，0.2.19 起）是 C11 程式，只需要 C 編譯器與 pthreads，不依賴 Python 或 ONNX Runtime（`platforms/neural/requirements.txt` 只給開發時的對拍工具用）。
 - **測試金鑰**：`testdata/e2e/` 的私鑰只供測試（見該目錄 README），lintian 會提出警告，需要 override 並說明。

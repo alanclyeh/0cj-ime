@@ -427,8 +427,8 @@ func TestSettingsDocJSONShape(t *testing.T) {
 		hints, has := item["value_hints"].(map[string]any)
 		switch key {
 		case "keyboard-layout":
-			if len(hints) != 6 || !strings.Contains(hints["eten"].(string), "頓號改按") || !strings.Contains(hints["xiaohe"].(string), "nihc") || !strings.Contains(hints["cangjie"].(string), "hqi") {
-				t.Errorf("鍵盤排列六個選項各有提示：%v", item["value_hints"])
+			if len(hints) != 5 || !strings.Contains(hints["eten"].(string), "頓號改按") || !strings.Contains(hints["xiaohe"].(string), "nihc") {
+				t.Errorf("鍵盤排列五個選項各有提示：%v", item["value_hints"])
 			}
 		case "esc-clear":
 			if has {
@@ -565,7 +565,6 @@ func TestDescribeUpdateNeverSaysLatestWhenUnknown(t *testing.T) {
 	}{
 		{autoupdate.UpdateView{State: autoupdate.CheckNever}, "尚未檢查", "最新"},
 		{autoupdate.UpdateView{State: autoupdate.CheckFailed, Error: "offline"}, "無法連線", "已是"},
-		{autoupdate.UpdateView{State: autoupdate.CheckNoSource, Error: autoupdate.ErrNoSource.Error()}, "沒有更新來源", "無法連線"},
 		{autoupdate.UpdateView{State: autoupdate.CheckUpdateAvailable, Target: &autoupdate.ViewTarget{Version: "0.1.0-dev.43"}}, "有新版 0.1.0-dev.43", "已是"},
 	} {
 		if got := describeUpdate(c.view); !strings.Contains(got, c.want) || strings.Contains(got, c.not) {

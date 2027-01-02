@@ -8,8 +8,6 @@
 #include "engine.h"
 #include "store.h"
 #include "search.h"
-#include "cangjie.h"
-#include "follow.h"
 #include "session_internal.h"
 #include "tokens.h"
 #include "package.h"
@@ -60,7 +58,7 @@ static void char_unigrams(zc_personal *p, const zc_lm *lm, size_t index, char *i
 
 // 每一鍵都從新的輸入框開始。分別回報外殼取得的清單和實際被輸入框處理的鍵。
 static bool idle_key(zc_engine *e, const char *key, bool wide) {
-    uint64_t id=zc_engine_open(e);
+    uint64_t id=zc_engine_open(e,ZC_KIND_ZHUYIN);
     assert(id);
     zc_snapshot v;
     if (wide) {
@@ -73,10 +71,11 @@ static bool idle_key(zc_engine *e, const char *key, bool wide) {
 }
 
 static void idle_keys(zc_personal *personal, const zc_lm *lm, const char *settings, const char *rules) {
-    int layout,mixed,toneless,shift,all,emoji,wide;
-    assert(sscanf(settings,"%d,%d,%d,%d,%d,%d,%d",&layout,&mixed,&toneless,&shift,&all,&emoji,&wide)==7);
+    int layout,mixed,toneless,shift,all,emoji,wide,individual;
+    assert(sscanf(settings,"%d,%d,%d,%d,%d,%d,%d,%d",&layout,&mixed,&toneless,&shift,&all,&emoji,&wide,&individual)==8);
     zc_options o={.layout=(zc_layout)layout,.mixed_input=mixed!=0,.toneless=toneless!=0,
                   .shift_symbol_halfwidth=shift!=0,.all_symbols_halfwidth=all!=0,
+                  .halfwidth_backslash=individual!=0,.halfwidth_underscore=individual!=0,.halfwidth_double_quote=individual!=0,
                   .disable_emoji=!emoji,.ctrl_punct=all!=0,.vocab_keys=true};
     if (*rules) assert(zc_apply_style(&o,rules,strlen(rules)));
     zc_engine *e=zc_engine_new(personal,lm,(zc_engine_options){.session=o});
@@ -587,7 +586,7 @@ int run_driver(int argc, char **argv) {
             printf("%.17g\n",zc_probability(personal,text(first),text(second),
                 zc_lm_uni(lm,b),zc_lm_bi(lm,a,b),false,NULL));
         } else if (!strcmp(line,"openbox")) {
-            printf("%" PRIu64 "\n",zc_engine_open(engine));
+            printf("%" PRIu64 "\n",zc_engine_open(engine,ZC_KIND_ZHUYIN));
         } else if (!strcmp(line,"closebox")) {
             printf("%d\n",zc_engine_close(engine,strtoull(first,NULL,10)));
         } else if (!strcmp(line,"boxes")) {
@@ -717,43 +716,6 @@ int run_driver(int argc, char **argv) {
             printf("%d\n",ranker.scored_variant);
         } else if (!strcmp(line,"calls")) {
             printf("%d\n",calls);
-        } else if (!strcmp(line,"follow")) {
-            char next[ZC_FOLLOW_BYTES];
-            if (!zc_follow(lm,personal,first,*second=='1',next)) return 3;
-            puts(next);
-        } else if (!strncmp(line,"send",4)) {
-            assert(zc_decoder_set_personal(d, personal) && zc_personal_send(personal,first,second,"",out));
-            puts("0");
-        } else if (!strcmp(line,"complete")) {
-            char rest[ZC_COMPLETE_BYTES];
-            bool matched=zc_follow_complete(personal,first,rest);
-            printf("%d,%s\n",matched,rest);
-        } else if (!strcmp(line,"cangjie_near")) {
-            zc_cangjie_guess *near;
-            size_t count;
-            if (!zc_cangjie_near(first,&near,&count)) return 3;
-            for (size_t i=0; i<count; ++i)
-                printf("%s%s%g",zc_cangjie_char(near[i].row),zc_cangjie_code(near[i].row),near[i].slip);
-            puts("");
-            free(near);
-        } else if (!strcmp(line,"cangjie")) {
-            printf("%d\t",zc_cangjie_viable(first));
-            if (zc_cangjie_wild(first)) {
-                uint16_t *rows;
-                size_t count;
-                if (!zc_cangjie_match(first,&rows,&count)) return 3;
-                for (size_t i=0; i<count; ++i) printf("%s%s",zc_cangjie_char(rows[i]),zc_cangjie_code(rows[i]));
-                free(rows);
-                puts("");
-                continue;
-            }
-            size_t at, n=zc_cangjie_lookup(first,&at);
-            for (size_t i=0; i<n; ++i) printf("%s%s",zc_cangjie_char(at+i),zc_cangjie_rare(at+i) ? "罕" : "");
-            puts("");
-        } else if (!strcmp(line,"cangjie_codes")) {
-            size_t rows[ZC_CANGJIE_CODES], n=zc_cangjie_codes(first,rows);
-            for (size_t i=0; i<n; ++i) printf("%s ",zc_cangjie_code(rows[i]));
-            puts("");
         } else if (!strcmp(line,"nine_rank")) {
             printf("%d,%d\n",nine_ranker.preferred_mi,nine_ranker.reading_ok);
         } else if (*line == 's') {
@@ -778,8 +740,6 @@ int run_driver(int argc, char **argv) {
             session = zc_session_new(personal,lm,(zc_options){.layout=(zc_layout)atoi(first),
                 .document_weight=data_pack ? zc_data_document_weight(data_pack) : 0.1,
                 .output_simplified=simplified,.document_context_off=!strcmp(line,"s-off"),
-                .hide_rare=!strcmp(line,"s-rare") || !strcmp(line,"s-both"),
-                .cangjie_guess=!strcmp(line,"s-guess") || !strcmp(line,"s-both"),
                 .cjk_latin_space=atoi(second)&(1<<28),.cjk_digit_space=atoi(second)&(1<<29),
                 .spatial=spatial,.abbreviation=atoi(second)&134217728,
                 .mixed_with_toneless=!strcmp(line,"s-touch") || !strcmp(line,"s-english"),
@@ -791,7 +751,7 @@ int run_driver(int argc, char **argv) {
                 .shift_symbol_halfwidth=atoi(second)&2097152,.all_symbols_halfwidth=atoi(second)&4194304,
                 .ctrl_punct=atoi(second)&8388608,
                 .punct=atoi(second)&4096 ? &punct : NULL,
-                .candidate_page_size=!strcmp(line,"s-page8") ? 8 : atoi(second)&8 ? 9 : 10,
+                .candidate_page_size=atoi(second)&8 ? 9 : 10,
                 .selection_keys=keys,.candidate_columns=columns,.candidate_before_cursor=before,
                 .caps_lock_english=true,.dictionary=english,.english_autocomplete=atoi(second)&1,
                 .mixed_input=atoi(second)&2,.error_hint=true,.toneless=atoi(second)&4,
@@ -829,7 +789,7 @@ int run_driver(int argc, char **argv) {
             uint64_t context=0;
             if (doc) assert(sscanf(first,"%*u,%*u,%*u,%*u,%*u,%" SCNu64,&context)==1);
             zc_request req={(zc_action)action,second,index,on,privacy,group,length,neighbors,nn,doc && length,context,
-                            strstr(line,"digit")!=NULL,strstr(line,"digit1")!=NULL,strstr(line,"restore")!=NULL,false};
+                            strstr(line,"digit")!=NULL,strstr(line,"digit1")!=NULL,strstr(line,"restore")!=NULL};
             if (!strncmp(line,"keybox",6)) {
                 if (!zc_engine_handle(engine,strtoull(line+6,NULL,10),req,&v)) {
                     puts("invalid");
@@ -851,7 +811,7 @@ int run_driver(int argc, char **argv) {
                 else if (*p=='\r') fputs("\\r",stdout);
                 else putchar((unsigned char)*p);
             }
-            printf("\t%s\t%zu,%zu,%zu,%zu,%zu",v.suggestion,v.page,v.pages,v.highlight,v.start,v.length);
+            printf("\t%s\t%zu,%zu,%d,%zu,%zu",v.suggestion,v.page,v.pages,v.highlight,v.start,v.length);
             for (size_t j = 0; j < v.count; ++j) printf("\t%s",v.items[j]);
             if (!strncmp(line,"key",3)) {
                 if (v.count) {

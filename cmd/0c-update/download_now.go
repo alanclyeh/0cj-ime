@@ -84,7 +84,7 @@ func downloadNowCommand(args []string) (resultErr error) {
 // 其他結果（失敗、版本已變、已在下載）照 notifyOutcome 說明。
 func notifyDownloaded(s *autoupdate.State, err error) {
 	if err == nil && s != nil && s.Target != nil && s.Stage == autoupdate.StagePrepared && s.Blocked != nil && s.Blocked.Reason == "needs_consent" {
-		n := autoupdate.Notice{Title: product.Title + "有新版本", Body: s.Target.Version + " 已下載，按「立即安裝」完成更新。",
+		n := autoupdate.Notice{Title: product.Name + "有新版本", Body: s.Target.Version + " 已下載，按「立即安裝」完成更新。",
 			Action: "finish", TargetVersion: s.Target.Version, TargetSHA256: s.Target.SHA256}
 		if notify(n) == nil {
 			_ = autoupdate.NoticeDelivered(basePath(), n, time.Now()) // 背景提醒從這一則往後排

@@ -3,8 +3,6 @@ package lm
 import (
 	"math"
 	"os"
-	"slices"
-	"strings"
 	"testing"
 )
 
@@ -82,31 +80,21 @@ func TestQuantize(t *testing.T) {
 	}
 }
 
-func TestPrefixedAndHas(t *testing.T) {
+func TestWordStartMass(t *testing.T) {
 	m := NewMem()
-	for _, w := range []string{"輸", "輸入", "輸入法", "輸出", "入", "軟"} {
-		m.SetUni(w, .1)
+	for _, w := range []string{"好", "好像", "好不好", "好好先生", "好好過日子", "好A", "剛好"} {
+		m.SetUni(w, 1.0/16)
 	}
 	c, err := BuildCompact(m.Entries())
 	if err != nil {
 		t.Fatal(err)
 	}
-	for name, words := range map[string]interface {
-		Has(string) bool
-		Prefixed(string, func(string))
-	}{"Mem": m, "Compact": c} {
-		for prefix, want := range map[string]string{"輸": "輸入 輸入法 輸出", "輸入": "輸入法", "輸入法": "", "人": "", "": ""} {
-			var got []string
-			if prefix != "" {
-				words.Prefixed(prefix, func(w string) { got = append(got, w) })
-			}
-			slices.Sort(got)
-			if strings.Join(got, " ") != want {
-				t.Errorf("%s %q：%v，應為 %q", name, prefix, got, want)
-			}
+	for _, src := range []interface{ WordStartMass(string) float64 }{m, c} {
+		if got := src.WordStartMass("好"); got != 3.0/16 {
+			t.Errorf("%T 的「好」開頭二至四字詞頻總和 %g", src, got)
 		}
-		if !words.Has("輸入") || words.Has("輸入出") {
-			t.Errorf("%s 的 Has 不對", name)
+		if got := src.WordStartMass("台"); got != 0 {
+			t.Errorf("%T 未收錄的詞首得到 %g", src, got)
 		}
 	}
 }

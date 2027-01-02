@@ -231,7 +231,7 @@ func (m *Model) Prune() PruneStats {
 		}
 	}
 
-	if s.pruneCangjiePairs(p.Evidence) || st.Total() > 0 {
+	if st.Total() > 0 {
 		m.Gen++
 	}
 	return st

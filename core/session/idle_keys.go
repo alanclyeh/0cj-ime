@@ -19,7 +19,7 @@ func IdleKeys(l layout.Layout, mixedInput bool, emojiShortcut string) string {
 	if l == nil {
 		l = layout.Standard
 	}
-	mixed := mixedInputActive(mixedInput, l == layout.Standard)
+	mixed := mixedInputActive(mixedInput, mixedLayout(l))
 	_, equalsPhonetic := l.Symbol('=')
 	var b strings.Builder
 	for r := rune(0x21); r <= 0x7e; r++ {
@@ -28,7 +28,6 @@ func IdleKeys(l layout.Layout, mixedInput bool, emojiShortcut string) string {
 		switch {
 		case r == '`', punct:
 		case layout.PinyinFamily(l) && zhuyin.PinyinLetter(r): // 漢語拼音的字母（#324）；數字只在拼音後面是聲調
-		case layout.CangjieKey(l, r):
 		case r == '=' && emojiShortcut == "equals" && !equalsPhonetic:
 		case mixed && mixedIdleSymbolKey(l, r): // #408：= + * % $ # @ | 跟混打關著時一樣交還應用程式（mixedKey）
 			continue

@@ -101,12 +101,6 @@ type Store struct {
 	// SymbolRecent 是 ` 符號選單「最近」分頁的顯示順序，最多 symbols.MaxRecent 項，只收目錄裡的符號；不參與文字學習（#290）。
 	SymbolRecent []string
 	SymbolStats  map[string]emoji.Stat // SymbolRecent 各項的常用分數，排序規則同表情
-
-	// CangjieMisses 是常打錯的倉頡字（cangjie_misses.go）。不參與選字，所以加入時沒有改 StoreFormat：
-	// C 引擎的舊版會原樣保留不認得的最上層欄位，加一反而會讓舊版拒絕整份個人資料。
-	CangjieMisses cangjieMisses `json:",omitempty"`
-	// CangjiePairs："左字\t字" → 倉頡接連送出的權重和（cangjie_pairs.go）。只給倉頡聯想，同上不改 StoreFormat。
-	CangjiePairs map[string]float64 `json:",omitempty"`
 }
 
 func NewStore() *Store {
@@ -120,9 +114,6 @@ func NewStore() *Store {
 		ZhuyinKeys: map[string]UsageEvidence{},
 		Pronouns:   map[string]PronounHabit{},
 		English:    map[string]EnglishEvidence{},
-
-		CangjieMisses: map[string]CangjieMiss{},
-		CangjiePairs:  map[string]float64{},
 	}
 }
 
@@ -151,8 +142,6 @@ func (s *Store) Clone() *Store {
 	c.EmojiStats = maps.Clone(s.EmojiStats)
 	c.SymbolRecent = slices.Clone(s.SymbolRecent)
 	c.SymbolStats = maps.Clone(s.SymbolStats)
-	c.CangjieMisses = maps.Clone(s.CangjieMisses)
-	c.CangjiePairs = maps.Clone(s.CangjiePairs)
 	return &c
 }
 
@@ -175,10 +164,6 @@ func LoadStore(r io.Reader) (*Store, error) {
 	}
 	if s.ZhuyinKeys == nil {
 		s.ZhuyinKeys = map[string]UsageEvidence{}
-	}
-	s.cleanCangjieMisses()
-	if s.CangjiePairs == nil {
-		s.CangjiePairs = map[string]float64{}
 	}
 	s.cleanReadings()
 	if s.Format < 6 { // 格式 5 以前沒有手選紀錄：由留下的更正推回
@@ -787,12 +772,6 @@ func (m *Model) Unlearn(w string) {
 			delete(s.EvidenceByContext, k)
 			note(r.byWord, s.EvidenceByWord, x)
 			delete(s.EvidenceByWord, x) // 回退聚合無法拆回各上下文；避免撤銷後仍有殘留加權
-		}
-	}
-	for k := range s.CangjiePairs {
-		if has(strings.Replace(k, "\t", "", 1)) { // 分兩次送出打成的詞也算
-			noteFloat(r.cangjiePairs, s.CangjiePairs, k)
-			delete(s.CangjiePairs, k)
 		}
 	}
 	for x := range s.EvidenceByWord {

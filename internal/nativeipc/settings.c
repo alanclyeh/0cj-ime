@@ -2,6 +2,7 @@
 #include "settings.h"
 #include "digest.h"
 #include "files.h"
+#include "product.h"
 #include "scalar.h"
 #include <errno.h>
 #include <stdlib.h>
@@ -9,6 +10,13 @@
 #include <sys/stat.h>
 #ifdef _WIN32
 #include "win_path.h"
+#endif
+
+// 還沒有設定檔時選用的輸入習慣，跟 Go 的 freshSettings 相同。字根版沒有輸入習慣，用不鎖住各項操作的那一份。
+#ifdef ZC_PRODUCT_ZIGEN
+#define FRESH_PROFILE "legacy"
+#else
+#define FRESH_PROFILE "0c"
 #endif
 
 typedef yyjson_val json;
@@ -186,7 +194,7 @@ static bool compatible(json *r, values v, zc_options o) {
     if (o.layout!=ZC_STANDARD) {
         if (o.candidate_page_size!=10) return false;
         for (size_t i=0; i<COUNT(rules); ++i) {
-            if ((zc_pinyin_family(o.layout) || o.layout==ZC_CANGJIE) && !strcmp(rules[i].name,"candidate_space")) continue;
+            if ((o.layout==ZC_PINYIN || o.layout==ZC_XIAOHE) && !strcmp(rules[i].name,"candidate_space")) continue;
             if (rules[i].initial &&
                 !yyjson_equals_str(yyjson_obj_get(r,rules[i].name),rules[i].initial)) return false;
         }
@@ -201,7 +209,7 @@ static bool profiles(zc_settings *cfg, values *v, json *store) {
     zc_options *o=&cfg->engine.session;
     o->style.version=1;
     o->candidate_page_size=10;
-    strcpy(cfg->profile,cfg->state==ZC_SETTINGS_MISSING ? "0c" : "legacy");
+    strcpy(cfg->profile,cfg->state==ZC_SETTINGS_MISSING ? FRESH_PROFILE : "legacy");
     if (!store) return fingerprint(cfg,*v,NULL);
     static const char *const keys[]={"active","items",NULL};
     json *active=yyjson_obj_get(store,"active"), *items=yyjson_obj_get(store,"items"), *selected=NULL;
@@ -262,25 +270,38 @@ static bool decode(zc_settings *cfg, json *obj) {
             (yyjson_equals_str(key,"input_profile") && val!=yyjson_obj_get(obj,"input_profile")))
             cfg->read_only=true;
     }
-    static const char *const layouts[]={"standard","eten","hsu","pinyin","xiaohe","cangjie"};
+    static const char *const layouts[]={"standard","eten","hsu","pinyin","xiaohe"};
     for (size_t i=0; i<COUNT(layouts); ++i)
         if (yyjson_equals_str(yyjson_obj_get(obj,"keyboard_layout"),layouts[i])) o->layout=(zc_layout)i;
     cfg->neural=!yyjson_equals_str(yyjson_obj_get(obj,"selection"),"statistical");
     cfg->punctuation=flag(obj,"punctuation",false);
     cfg->mode_hint=flag(obj,"mode_switch_hint",true);
     cfg->simplified_hotkey=flag(obj,"simplified_hotkey",false);
+#ifdef __linux__
+    // Fcitx5、IBus 不支援四排、六排，橫排按 Tab 展開也要照每頁候選數。
+    cfg->rows="2";
+#else
+    cfg->rows=pick(yyjson_obj_get(obj,"candidate_rows"),(const char *const[]){"4","6",NULL},"2");
+#endif
+    o->candidate_rows=(unsigned)(*cfg->rows-'0');
     cfg->size=pick(yyjson_obj_get(obj,"candidate_size"),(const char *const[]){"large","extra-large",NULL},"standard");
     uint64_t ms=yyjson_get_uint(yyjson_obj_get(obj,"shift_tap_ms"));
     cfg->shift_ms=ms>=200 && ms<=600 && !(ms%100) ? (unsigned)ms : 300;
     o->document_context_off=!flag(obj,"document_context",true);
     o->shift_symbol_halfwidth=flag(obj,"shift_symbol_halfwidth",false);
     o->all_symbols_halfwidth=o->shift_symbol_halfwidth && flag(obj,"all_symbols_halfwidth",false);
+    o->dayi_address=flag(obj,"dayi_address",false);
     o->cjk_latin_space=flag(obj,"cjk_latin_space",false);
     o->cjk_digit_space=o->cjk_latin_space && flag(obj,"cjk_digit_space",false);
     o->no_learning=!flag(obj,"personal_learning",true);
     o->error_hint=flag(obj,"zhuyin_error_hint",true);
-    o->hide_rare=flag(obj,"cangjie_hide_rare",true);
-    o->cangjie_guess=flag(obj,"cangjie_typo_guess",true);
+#ifndef ZC_PRODUCT_ZIGEN
+    o->auto_candidates=flag(obj,"auto_candidates",false);
+    o->halfwidth_backslash=o->all_symbols_halfwidth || flag(obj,"halfwidth_backslash",false);
+    o->halfwidth_underscore=o->all_symbols_halfwidth || flag(obj,"halfwidth_underscore",false);
+    o->halfwidth_double_quote=o->all_symbols_halfwidth || flag(obj,"halfwidth_double_quote",false);
+    cfg->caps_off_on_zhuyin=flag(obj,"caps_lock_off_on_zhuyin",false);
+#endif
     o->chinese_completion_off=!flag(obj,"chinese_completion",true);
     o->right_accepts_rewrite=flag(obj,"right_accepts_rewrite",false);
     o->output_simplified=flag(obj,"output_simplified",false);
@@ -302,7 +323,7 @@ static bool decode(zc_settings *cfg, json *obj) {
     o->esc_keep_composition=!on(v,ESC);
     o->space_inserts_space=!on(v,SPACE);
     o->ctrl_punct=on(v,CTRL) || o->all_symbols_halfwidth;
-    o->toneless=on(v,TONELESS) && (zc_pinyin_family(o->layout) || !o->all_symbols_halfwidth);
+    o->toneless=on(v,TONELESS) && (o->layout==ZC_ETEN || o->layout>=ZC_PINYIN || !o->all_symbols_halfwidth);
     o->mixed_input=on(v,MIXED);
     o->english_autocomplete=on(v,ENGLISH);
     o->disable_emoji=!strcmp(v.value[EMOJI],"off");
@@ -452,13 +473,13 @@ done:
 static bool add_profile(yyjson_mut_doc *d, yyjson_mut_val *root, json *obj, const zc_settings *cfg) {
     values v;
     if (!read_values(obj,true,&v)) return false;
-    bool fresh=cfg->state==ZC_SETTINGS_MISSING;
+    bool fresh=strcmp(cfg->profile,"legacy")!=0;
     yyjson_mut_val *profile=yyjson_mut_obj_add_obj(d,root,"input_profile");
     yyjson_mut_val *items=yyjson_mut_obj_add_arr(d,profile,"items");
     yyjson_mut_val *p=yyjson_mut_arr_add_obj(d,items);
     return p && yyjson_mut_obj_add_str(d,profile,"active",cfg->profile) &&
         yyjson_mut_obj_add_str(d,p,"id",cfg->profile) &&
-        yyjson_mut_obj_add_str(d,p,"name",fresh ? "靈犀注音" : "我的原有設定") &&
+        yyjson_mut_obj_add_str(d,p,"name",fresh ? ZC_PRODUCT_NAME : "我的原有設定") &&
         yyjson_mut_obj_add_bool(d,p,"builtin",fresh) &&
         yyjson_mut_obj_add_str(d,p,"source",cfg->profile) &&
         yyjson_mut_obj_add_int(d,p,"version",1) && write_profile(d,p,v,NULL,true);
@@ -521,8 +542,15 @@ bool zc_settings_info(const zc_settings *c, zc_ipc_info *out) {
         zc_ipc_info_set(out,"mode_memory",c->engine.shared_mode ? "shared" : "native") &&
         zc_ipc_info_set(out,"start_mode",c->engine.start_english ? "english" : "zhuyin") &&
         zc_ipc_info_set(out,"caps_lock_english",boolean(c->caps_setting)) &&
+#ifndef ZC_PRODUCT_ZIGEN
+        zc_ipc_info_set(out,"caps_lock_off_on_zhuyin",boolean(c->caps_off_on_zhuyin)) &&
+        zc_ipc_info_set(out,"halfwidth_backslash",boolean(c->engine.session.halfwidth_backslash)) &&
+        zc_ipc_info_set(out,"halfwidth_underscore",boolean(c->engine.session.halfwidth_underscore)) &&
+        zc_ipc_info_set(out,"halfwidth_double_quote",boolean(c->engine.session.halfwidth_double_quote)) &&
+#endif
         zc_ipc_info_set(out,"simplified_hotkey",boolean(c->simplified_hotkey)) &&
         zc_ipc_info_set(out,"mode_switch_hint",boolean(c->mode_hint)) &&
+        zc_ipc_info_set(out,"candidate_rows",c->rows) &&
         zc_ipc_info_set(out,"candidate_size",c->size) &&
         zc_ipc_info_set(out,"candidate_font_size",!strcmp(c->size,"large") ? "24" :
                         !strcmp(c->size,"extra-large") ? "32" : "18") &&

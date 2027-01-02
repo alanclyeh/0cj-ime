@@ -18,6 +18,7 @@ import (
 	"github.com/0c-biggo/0c-ime/bridge/ipc"
 	"github.com/0c-biggo/0c-ime/core/proto"
 	"github.com/0c-biggo/0c-ime/internal/installs"
+	"github.com/0c-biggo/0c-ime/internal/product"
 	"github.com/godbus/dbus/v5"
 )
 
@@ -78,7 +79,7 @@ func newTestEngine(t *testing.T) (*engine, *recorder, string) {
 	rec := &recorder{}
 	c := &client{socket: sock, server: filepath.Join(dir, "missing-server"), startWait: 100 * time.Millisecond}
 	svc := &service{signal: rec.emit, client: c, engines: map[dbus.ObjectPath]*engine{}}
-	e := &engine{svc: svc, path: enginePrefix + "1", session: newSession(c, false)}
+	e := &engine{svc: svc, path: enginePrefix + "1", session: newSession(c, false, "")}
 	svc.focused = e
 	return e, rec, sock
 }
@@ -945,6 +946,22 @@ func TestReadingHintInAuxiliaryText(t *testing.T) {
 	}
 }
 
+// 提示列標出接受提示的按鍵：一般是 Tab，輸入習慣把 Tab 用在斷詞或換字時是 →。
+func TestSuggestionNamesTheAcceptingKey(t *testing.T) {
+	e, _, _ := newTestEngine(t)
+	for key, want := range map[string]string{"": "[Tab] 在", proto.KeyRight: "[→] 在"} {
+		snap := snapshot{ok: true}
+		snap.Handled = true
+		snap.Preedit = []proto.Segment{{Text: "我現", Style: proto.StyleNormal}}
+		snap.Cursor = proto.CursorPos{Rune: 2, UTF16: 2}
+		snap.Suggestion, snap.SuggestionKey = "在", key
+		e.render(snap)
+		if e.aux != want {
+			t.Fatalf("%q：%q，預期 %q", key, e.aux, want)
+		}
+	}
+}
+
 // vocabServer 跑打開 0.2.0 開關的引擎；vocab_keys 決定外殼送不送新鍵名。
 func vocabServer(t *testing.T, sock string, vocabKeys bool) func() {
 	t.Helper()
@@ -1065,6 +1082,28 @@ func TestShiftArrowWithoutVocabKeysIsPlainArrow(t *testing.T) {
 	}
 }
 
+func TestCandidatePreviewLabelsAndShift(t *testing.T) {
+	e, rec, _ := newTestEngine(t)
+	snap := snapshot{ok: true}
+	snap.Preedit = []proto.Segment{{Text: "景", Style: proto.StyleNormal}}
+	snap.Candidates = &proto.CandidateList{Title: "Shift＋數字選字 · Esc 收起", Preview: true, Pages: 1, Highlight: -1,
+		Items: []proto.CandidateItem{{ID: 0, Text: "景", Key: "1"}, {ID: 1, Text: "井", Key: "2"}}}
+	e.render(snap)
+	if e.aux != snap.Candidates.Title || toKey('@', maskShift) != "@" || toKey('3', 0) != "3" {
+		t.Fatalf("預覽提示或按鍵錯誤：%q", e.aux)
+	}
+	for _, signal := range rec.take() {
+		if signal.name == "UpdateLookupTable" {
+			table := signal.args[0].(dbus.Variant).Value().(ibusLookupTable)
+			if table.CursorVisible || len(table.Labels) != 2 || table.Labels[1].Value().(ibusText).Text != "２" {
+				t.Fatalf("預覽不應反白，應顯示數字鍵標：%#v", table)
+			}
+			return
+		}
+	}
+	t.Fatal("未顯示候選預覽")
+}
+
 func TestNoticeWinsOverCandidateTitle(t *testing.T) {
 	e, _, _ := newTestEngine(t)
 	snap := snapshot{ok: true}
@@ -1105,12 +1144,14 @@ func TestStyleOnlyChangeRedraws(t *testing.T) {
 
 // 系統安裝的元件檔由 make install 從範本產生（#181），內容要跟 0c-ibus 自己產生的一致。
 func TestSystemComponentTemplateMatches(t *testing.T) {
-	b, err := os.ReadFile("../../platforms/linux-ibus/0c.xml.in")
+	id := product.ID
+	libexec := "/usr/libexec/" + id
+	b, err := os.ReadFile("../../platforms/linux-ibus/" + id + ".xml.in")
 	if err != nil {
 		t.Fatal(err)
 	}
-	got := strings.NewReplacer("@LIBEXECDIR@", "/usr/libexec/0c", "@DATAROOTDIR@", "/usr/share").Replace(string(b))
-	want := componentXML("/usr/libexec/0c/0c-ibus", "/usr/share/icons/hicolor/scalable/status/0c-zhuyin.svg", "/usr/libexec/0c/0c-update")
+	got := strings.NewReplacer("@LIBEXECDIR@", libexec, "@DATAROOTDIR@", "/usr/share").Replace(string(b))
+	want := componentXML(libexec+"/"+id+"-ibus", "/usr/share/icons/hicolor/scalable/status", libexec+"/"+id+"-update")
 	if got != want {
 		t.Fatalf("範本與 componentXML 不同：\n%s\n---\n%s", got, want)
 	}
@@ -1252,5 +1293,64 @@ func TestAlignLabels(t *testing.T) {
 		if got := alignLabels(c.in, c.horizontal); !slices.Equal(got, c.want) {
 			t.Errorf("alignLabels(%q, %v) = %q, want %q", c.in, c.horizontal, got, c.want)
 		}
+	}
+}
+
+func TestPreviewKeepsSuggestion(t *testing.T) {
+	e, _, _ := newTestEngine(t)
+	snap := snapshot{ok: true}
+	snap.Preedit = []proto.Segment{{Text: "麻婆", Style: proto.StyleNormal}}
+	snap.Suggestion = "豆腐"
+	snap.Candidates = &proto.CandidateList{Preview: true, Highlight: -1, Title: "Shift＋數字選字 · Esc 收起", Pages: 2, Items: []proto.CandidateItem{{ID: 0, Text: "婆", Key: "1"}}}
+	e.render(snap)
+	if e.aux != "[Tab] 豆腐　Shift＋數字選字 · Esc 收起　1/2" {
+		t.Errorf("補全與候選應同時顯示：%q", e.aux)
+	}
+	snap.SuggestionKey = proto.KeyRight
+	e.render(snap)
+	if e.aux != "[→] 豆腐　Shift＋數字選字 · Esc 收起　1/2" {
+		t.Errorf("接受鍵應依輸入習慣：%q", e.aux)
+	}
+	snap.Notices = []string{"已修改"}
+	e.render(snap)
+	if e.aux != "已修改　1/2" {
+		t.Errorf("通知優先：%q", e.aux)
+	}
+}
+
+func TestPreviewPhysicalDigits(t *testing.T) {
+	e, _, sock := newTestEngine(t)
+	// 同一個實體鍵在英式配置是雙引號。用不連續的 ID 排除直接送頁內位置的錯誤。
+	s := snapshot{ok: true}
+	s.Candidates = &proto.CandidateList{Preview: true, Highlight: -1, Page: 1, Pages: 2,
+		Items: []proto.CandidateItem{{ID: 10, Text: "景", Key: "1"}, {ID: 17, Text: "警", Key: "2"}}}
+	e.render(s)
+	for _, v := range []struct{ code, state uint32 }{
+		{3, 0}, {3, maskShift | maskControl}, {3, maskShift | maskMod5}, {3, maskShift | maskRelease},
+		{0, maskShift}, {4, maskShift}, {80, maskShift},
+	} {
+		if id, ok := e.previewID(v.code, v.state); ok {
+			t.Errorf("不應選取 %d：%+v", id, v)
+		}
+	}
+	var run replayRun
+	if err := json.Unmarshal([]byte(`{"Steps":[{"ID":1,"Request":{"type":"select","index":17},"Snapshot":{"handled":true,"preedit":[{"text":"警"}]}}]}`), &run); err != nil {
+		t.Fatal(err)
+	}
+	srv := &replayEngine{t: t, run: run, composing: make(map[uint64]bool)}
+	defer startServer(t, sock, srv)()
+	if !e.processKey('"', 3, maskShift) || e.preedit != "警" || len(e.ids) != 0 || e.preview {
+		t.Fatalf("Shift＋2 應選第二項並收起預覽，組字 %q，ID %v", e.preedit, e.ids)
+	}
+	s.Candidates.Items = make([]proto.CandidateItem, 10)
+	s.Candidates.Items[9].ID = 29
+	e.render(s)
+	if id, ok := e.previewID(11, maskShift|maskLock); !ok || id != 29 {
+		t.Fatalf("Shift＋0 應選第十項，ID %d", id)
+	}
+	s.Candidates.Preview = false
+	e.render(s)
+	if _, ok := e.previewID(3, maskShift); ok {
+		t.Fatal("一般候選仍照原本的選字方式")
 	}
 }

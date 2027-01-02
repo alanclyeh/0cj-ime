@@ -38,6 +38,7 @@ void zc_close_menu(zc_session *s) {
     } else free_items(s->menu,s->options);
     s->split=0;
     s->passive_menu=false;
+    memset(&s->ahead,0,sizeof(s->ahead));
     s->options = s->highlight = 0;
     s->menu_kind = NORMAL_MENU;
 }
@@ -1555,7 +1556,7 @@ static bool render(zc_session *s, zc_snapshot *out) {
         if (size>ZC_PAGE_MAX) return false;
         out->pages=(s->options+size-1)/size;
         out->page=s->highlight/size;
-        out->highlight=out->preview || out->auto_listed || zc_table_waiting(s) ? -1 : (int)(s->highlight%size);
+        out->highlight=out->preview || out->auto_listed || zc_table_waiting(s) || s->ahead.unselected ? -1 : (int)(s->highlight%size);
         out->first_id=out->page*size;
         // 自動列出的候選標數字，字母仍要打注音或字根。
         const char *keys=s->passive_menu && !s->opt.table ? "1234567890" : s->keys;

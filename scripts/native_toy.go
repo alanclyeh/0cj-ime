@@ -20,9 +20,10 @@ func main() {
 	roots(os.Args[1])
 }
 
+// 「動」aj 比「景」ayrf 常用，前面是「風」時才輪到「景」。
 // 「我」hqi 與「風」hni 的速成碼都是 hi；「牛」hq 是「我」少打一碼。
 func roots(dir string) {
-	codes := map[rune]string{'我': "hqi", '風': "hni", '牛': "hq", '想': "dup", '景': "ayrf", '井': "tt", '丼': "tbt"}
+	codes := map[rune]string{'我': "hqi", '風': "hni", '牛': "hq", '想': "dup", '景': "ayrf", '井': "tt", '丼': "tbt", '動': "aj"}
 	full, quick := map[rune][]string{}, map[rune][]string{}
 	for _, c := range "甲乙丙丁戊己庚辛壬癸子丑" { // 同一碼超過一頁，測翻頁用
 		codes[c] = "zz"
@@ -35,7 +36,9 @@ func roots(dir string) {
 		quick[c] = []string{code[:1] + code[len(code)-1:]}
 		words = append(words, lexicon.Entry{Surface: string(c)})
 	}
-	uni := func(w string) float64 { return map[string]float64{"我": 0.1, "想": 0.05, "牛": 0.02}[w] + 0.001 }
+	uni := func(w string) float64 {
+		return map[string]float64{"我": 0.1, "想": 0.05, "牛": 0.02, "動": 0.01}[w] + 0.001
+	}
 	lexicons := map[string]*lexicon.Compact{}
 	for name, entries := range map[string][]lexicon.Entry{"quick.bin": zigen.Entries(words, quick), "cangjie.bin": zigen.Chars(words, full, nil, uni)} {
 		lex, err := lexicon.Build(entries)

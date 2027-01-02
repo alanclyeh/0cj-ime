@@ -273,6 +273,7 @@ int run_driver(int argc, char **argv) {
         opts.error_hint=false;
     }
     // 逐項測試開關，不改變其他鍵盤設定。
+    if (flags&(1<<15)) opts.guess_ahead=true;
     if (flags&(1<<21)) opts.double_backspace_ms=200;
     const char *guess=getenv("ZC_TEST_GUESS_AUTO_COMMIT"); // 旗標用完了
     opts.guess_auto_commit=guess && *guess=='1';

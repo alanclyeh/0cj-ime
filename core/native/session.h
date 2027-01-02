@@ -57,6 +57,7 @@ typedef struct {
     bool chinese_completion_off; // 停用中文續字，保留同音改寫及英文補字
     bool right_accepts_rewrite; // 句尾 → 也接受已顯示的改字建議，預設關閉
     bool error_hint, english_autocomplete, caps_lock_english, no_learning;
+    bool guess_ahead; // 倉頡打到一半先猜字，預設關閉
     bool shift_symbol_halfwidth, all_symbols_halfwidth, ctrl_punct;
     bool halfwidth_backslash, halfwidth_underscore, halfwidth_double_quote; // 只有指定的鍵照鍵帽打半形（#145）
     bool disable_emoji, hide_equals; // 預設等號開啟 Emoji，第一項可選回等號

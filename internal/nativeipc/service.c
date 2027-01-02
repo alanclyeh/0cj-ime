@@ -164,6 +164,9 @@ static bool input_info(const zc_options *o, zc_ipc_info *out) {
         zc_ipc_info_set(out,"english_autocomplete",boolean(o->english_autocomplete)) &&
         zc_ipc_info_set(out,"toneless",boolean(o->toneless)) &&
         zc_ipc_info_set(out,"zhuyin_error_hint",boolean(o->error_hint)) &&
+#ifdef ZC_PRODUCT_ZIGEN
+        zc_ipc_info_set(out,"guess_ahead",boolean(o->guess_ahead)) &&
+#endif
         zc_ipc_info_set(out,"personal_learning",boolean(!o->no_learning)) &&
         zc_ipc_info_set(out,"document_context",boolean(!o->document_context_off)) &&
         zc_ipc_info_set(out,"esc_clear",boolean(!o->esc_keep_composition)) &&

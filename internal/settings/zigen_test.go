@@ -25,7 +25,7 @@ func TestZigenItems(t *testing.T) {
 			t.Errorf("Keys 還有 %s", key)
 		}
 	}
-	for goos, want := range map[string]int{"linux": 37, "windows": 38, "darwin": 38} {
+	for goos, want := range map[string]int{"linux": 38, "windows": 39, "darwin": 39} {
 		items := s.itemsOn(goos)
 		if len(items) != want {
 			t.Errorf("%s 有 %d 項，應為 %d", goos, len(items), want)
@@ -240,5 +240,32 @@ func TestZigenGuessAutoCommit(t *testing.T) {
 		if b, _ := os.ReadFile(path); strings.Contains(string(b), `"guess_auto_commit": 1`) {
 			t.Errorf("改成 %s 後還留著原文：%s", value, b)
 		}
+	}
+}
+
+func TestZigenGuessAhead(t *testing.T) {
+	path := filepath.Join(t.TempDir(), FileName)
+	for _, c := range []struct{ raw, want string }{{"true", "on"}, {"false", "off"}, {`"on"`, "off"}, {"1", "off"}} {
+		if err := os.WriteFile(path, []byte(`{"schema":1,"guess_ahead":`+c.raw+`}`), 0600); err != nil {
+			t.Fatal(err)
+		}
+		s, err := Load(path)
+		if got, _ := s.Value("guess-ahead"); err != nil || got != c.want {
+			t.Fatalf("%s 讀成 %q %v", c.raw, got, err)
+		}
+		if err := Save(path, s); err != nil {
+			t.Fatal(err)
+		}
+		if b, _ := os.ReadFile(path); c.raw != "false" && !strings.Contains(string(b), `"guess_ahead": `+c.raw) {
+			t.Errorf("存檔後沒有保留 %s：%s", c.raw, b)
+		}
+	}
+	s := Default()
+	if got, _ := s.Value("guess-ahead"); got != "off" {
+		t.Errorf("預設 %q", got)
+	}
+	var se *SetError
+	if err := s.Set("guess-ahead", "yes"); !errors.As(err, &se) || se.Code != CodeInvalidValue {
+		t.Errorf("yes：%v", err)
 	}
 }

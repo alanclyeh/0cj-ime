@@ -304,6 +304,8 @@ static bool decode(zc_settings *cfg, json *obj) {
     o->halfwidth_underscore=o->all_symbols_halfwidth || flag(obj,"halfwidth_underscore",false);
     o->halfwidth_double_quote=o->all_symbols_halfwidth || flag(obj,"halfwidth_double_quote",false);
     cfg->caps_off_on_zhuyin=flag(obj,"caps_lock_off_on_zhuyin",false);
+#else
+    o->guess_ahead=flag(obj,"guess_ahead",false);
 #endif
     o->chinese_completion_off=!flag(obj,"chinese_completion",true);
     o->right_accepts_rewrite=flag(obj,"right_accepts_rewrite",false);

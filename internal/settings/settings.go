@@ -145,6 +145,8 @@ type Settings struct {
 	// Windows、macOS 發出提示音，Linux 在組字區標示；緊接著再按一次同一個聲調照舊原樣留下。只有一個注音符號時不擋。預設 true（缺欄位時也是）。
 	// 中英混打與不打聲調時不作用。不屬於輸入習慣風格，任何風格都能單獨開關。
 	ZhuyinErrorHint bool `json:"zhuyin_error_hint"`
+	// GuessAhead：倉頡打到一半先猜字。只有靈犀字根讀寫這一欄。
+	GuessAhead bool `json:"guess_ahead,omitempty"`
 	// PersonalLearning：記住我選的字詞（#297，跟手機 App 的 personal_learning 同名）。預設 true（缺欄位時也是）。
 	// 關閉時引擎照常選字（神經選字、依前文選字、已學到的資料都照用），只是送出與手選不再寫進個人資料（user.json）。
 	// 「我的詞彙」不受影響。不屬於輸入習慣風格，任何風格都能單獨開關。
@@ -467,6 +469,7 @@ func (s *Settings) UnmarshalJSON(b []byte) error {
 	if product.Zigen {
 		boolean("dayi_address", &s.DayiAddress)
 		boolean("guess_auto_commit", &s.GuessAutoCommit)
+		boolean("guess_ahead", &s.GuessAhead)
 		if raw, ok := take("double_backspace_ms"); ok {
 			var ms int
 			if json.Unmarshal(raw, &ms) == nil && (ms == 0 || slices.Contains(DoubleBackspaceChoices, ms)) {
@@ -601,6 +604,9 @@ func (s Settings) MarshalJSON() ([]byte, error) {
 		if err := typed("guess_auto_commit", s.GuessAutoCommit); err != nil {
 			return nil, err
 		}
+		if err := typed("guess_ahead", s.GuessAhead); err != nil {
+			return nil, err
+		}
 	} else {
 		if err := typed("halfwidth_backslash", s.HalfwidthBackslash); err != nil {
 			return nil, err
@@ -662,7 +668,7 @@ func (s Settings) notes() []string {
 	if s.extra != "" {
 		_ = json.Unmarshal([]byte(s.extra), &kept)
 	}
-	for _, key := range []string{"selection", "punctuation", "document_context", "mixed_input", "english_autocomplete", "left_shift", "esc_clear", "space_selects", "candidate_cursor", "advance_after_select", "chinese_completion", "auto_candidates", "right_accepts_rewrite", "candidate_layout", "candidate_size", "candidate_rows", "emoji_shortcut", "emoji_equals_first", "keyboard_layout", "selection_keys", "toggle_key", "shift_tap_ms", "mode_memory", "start_mode", "output_simplified", "simplified_hotkey", "ctrl_punctuation", "shift_symbol_halfwidth", "all_symbols_halfwidth", "halfwidth_backslash", "halfwidth_underscore", "halfwidth_double_quote", "cjk_latin_space", "cjk_digit_space", "zhuyin_error_hint", "personal_learning", "caps_lock_english", "caps_lock_off_on_zhuyin", "mode_switch_hint", "toneless", "dayi_address", "double_backspace_ms", "guess_auto_commit"} {
+	for _, key := range []string{"selection", "punctuation", "document_context", "mixed_input", "english_autocomplete", "left_shift", "esc_clear", "space_selects", "candidate_cursor", "advance_after_select", "chinese_completion", "auto_candidates", "right_accepts_rewrite", "candidate_layout", "candidate_size", "candidate_rows", "emoji_shortcut", "emoji_equals_first", "keyboard_layout", "selection_keys", "toggle_key", "shift_tap_ms", "mode_memory", "start_mode", "output_simplified", "simplified_hotkey", "ctrl_punctuation", "shift_symbol_halfwidth", "all_symbols_halfwidth", "halfwidth_backslash", "halfwidth_underscore", "halfwidth_double_quote", "cjk_latin_space", "cjk_digit_space", "zhuyin_error_hint", "personal_learning", "caps_lock_english", "caps_lock_off_on_zhuyin", "mode_switch_hint", "toneless", "dayi_address", "double_backspace_ms", "guess_auto_commit", "guess_ahead"} {
 		if raw, ok := kept[key]; ok {
 			out = append(out, fmt.Sprintf("%s：本版不認得 %s，暫用預設值，存檔時保留原值", strings.ReplaceAll(key, "_", "-"), raw))
 			delete(kept, key)
@@ -1140,6 +1146,10 @@ func specsOn(goos string) []spec {
 	// #300：同上放在最後；設定程式排在「不打聲調也能選字」上面。
 	out = append(out, spec{"zhuyin-error-hint", "打錯注音時提示", zhuyinErrorHintDescription(goos), "on", []string{"on", "off"},
 		func(s Settings) string { return onOff(s.ZhuyinErrorHint) }})
+	if product.Zigen {
+		out = append(out, spec{"guess-ahead", "打到一半先猜字", "倉頡還沒打完就先列出最多三個字，按 Tab 收最可能的一個，不提示中文補全。", "off", []string{"on", "off"},
+			func(s Settings) string { return onOff(s.GuessAhead) }})
+	}
 	// #319：同上放在最後；設定程式排在「中英切換鍵」下面。
 	tapValues := make([]string, 0, len(ShiftTapChoices))
 	for _, ms := range ShiftTapChoices {
@@ -1730,6 +1740,9 @@ func (s *Settings) set(key, value string) error {
 	case "zhuyin-error-hint":
 		s.ZhuyinErrorHint = value == "on"
 		s.forget("zhuyin_error_hint")
+	case "guess-ahead":
+		s.GuessAhead = value == "on"
+		s.forget("guess_ahead")
 	case "personal-learning":
 		s.PersonalLearning = value == "on"
 		s.forget("personal_learning")

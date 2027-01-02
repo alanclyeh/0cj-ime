@@ -141,12 +141,12 @@ func TestZigenCangjieRealTable(t *testing.T) {
 				}
 				on.press(proto.KeyEscape)
 				on.press(proto.KeyEscape)
-				if len(ahead) > 0 {
+				if len(ahead)+len(exact) > 0 {
 					if snap := on.typeKeys(code); snap.Suggestion != "" {
 						t.Errorf("%s 提示補全 %q", code, snap.Suggestion)
 					}
-					if snap := on.key("Tab"); snap.Commit != ahead[0] && !slices.Contains(exact, snap.Commit) {
-						t.Errorf("%s 按 Tab 送出 %q，應為 %s 或 %q", code, snap.Commit, ahead[0], exact)
+					if snap := on.key("Tab"); !slices.Contains(append(slices.Clone(exact), ahead[:min(1, len(ahead))]...), snap.Commit) {
+						t.Errorf("%s 按 Tab 送出 %q，應為 %q 或 %q 的第一個", code, snap.Commit, exact, ahead)
 					}
 				}
 				off.press(proto.KeyEscape)
@@ -275,7 +275,7 @@ func TestZigenCangjieRealContext(t *testing.T) {
 	}
 }
 
-// 前文逐字打完，再打下一個字的前 keys 碼，按 Tab 只送出這一個字。下、一、人、水是剛好對應的字。
+// 前文逐字打完，再打下一個字的前 keys 碼（0 是整個碼），按 Tab 只送出這一個字。下、一、人、水是剛好對應的字。
 var cangjieTabs = []struct {
 	left string
 	keys int
@@ -290,6 +290,10 @@ var cangjieTabs = []struct {
 	{"身分", 1, "證"}, {"信用", 1, "卡"}, {"天氣預", 1, "報"}, {"大學", 1, "生"}, {"小朋", 1, "友"},
 	{"台灣", 1, "人"}, {"我要喝", 1, "水"}, {"不客", 1, "氣"}, {"多少", 1, "錢"}, {"提款", 1, "機"},
 	{"電視", 1, "機"}, {"加油", 1, "站"}, {"腳踏", 1, "車"}, {"辛苦", 1, "了"}, {"我要回", 1, "家"},
+	// 打完整個碼。
+	{"新年", 0, "快"}, {"謝", 0, "謝"}, {"電", 0, "腦"}, {"喜", 0, "歡"}, {"學", 0, "校"},
+	{"朋", 0, "友"}, {"時", 0, "間"}, {"公", 0, "園"}, {"漂", 0, "亮"}, {"音", 0, "樂"},
+	{"準", 0, "備"}, {"吃", 0, "飯"}, {"工", 0, "作"}, {"星", 0, "期"}, {"覺", 0, "得"},
 }
 
 func TestZigenCangjieRealTab(t *testing.T) {
@@ -305,7 +309,10 @@ func TestZigenCangjieRealTab(t *testing.T) {
 			s.send(proto.Request{Type: proto.Select, Index: at})
 			s.confirm()
 		}
-		code := codeOf(codes, c.want)[:c.keys]
+		code := codeOf(codes, c.want)
+		if c.keys > 0 {
+			code = code[:c.keys]
+		}
 		hint := s.typeKeys(code).Suggestion
 		got := s.key("Tab").Commit
 		t.Logf("|%s|%s|%s|%s|", c.left, strings.ToUpper(code), c.want, got)

@@ -261,10 +261,13 @@ func TestZigenAheadKeysWithWord(t *testing.T) {
 	// 打完整個碼照舊。
 	s.typeKeys("dabc")
 	s.wantCommit(" ", "麵")
-	// 有對應的字、沒有猜字時 Tab 不動。
-	before := s.typeKeys("dr").Text()
+	// 有對應的字、沒有更長的碼時，Tab 也送出對應的字。
+	s.typeKeys("dr")
+	s.wantCommit("Tab", "杏")
+	// 沒有字的碼按 Tab 不動。
+	before := s.typeKeys("dq").Text()
 	if snap := s.key("Tab"); snap.Commit != "" || snap.Text() != before || snap.Bell {
-		t.Errorf("沒有猜字時 Tab：%+v", snap)
+		t.Errorf("沒有字的碼按 Tab：%+v", snap)
 	}
 }
 

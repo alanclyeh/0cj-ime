@@ -670,7 +670,7 @@ zc_root_result zc_cangjie_key(zc_session *s, const char **key, zc_snapshot *out)
     }
     if (!s->py_n) return !strcmp(k,"Backspace") && absorb_erase(s) ? ZC_ROOT_DONE : ZC_ROOT_PASS;
     if (!strcmp(k,"Backspace") || !strcmp(k,"Escape")) return erase(s,*k=='E');
-    if (s->ahead.count && !strcmp(k,"Tab")) return result(zc_cangjie_pick(s,s->ahead.best));
+    if (!strcmp(k,"Tab") && (s->ahead.count || (guesses_ahead(s) && exact(s)))) return result(zc_cangjie_pick(s,s->ahead.best));
     // 只有先猜的字時還沒有選哪一個，方向鍵才開始選。空白、Enter 與標點照沒有字的碼。
     if (s->ahead.unselected && moves(k) && strncmp(k,"Page",4)) {
         s->ahead.unselected=false;
